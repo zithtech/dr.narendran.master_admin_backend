@@ -5,7 +5,12 @@ import { z } from 'zod';
 import { pool } from '../../db/pool.js';
 import { masterService, ensureMasterTables } from './master.service.js';
 import { env } from '../../config/env.js';
-import { signAccessToken } from '../auth/tokens.js';
+import {
+  MASTER_AUDIENCE,
+  normalizeMasterRole,
+  signAccessToken,
+  type MasterAccountSource,
+} from '../auth/tokens.js';
 
 const loginSchema = z.object({
   email: z.string().min(1, 'Email or username is required').trim(),
@@ -32,6 +37,7 @@ export const MasterController = {
       try {
         await ensureMasterTables(client);
 
+        let source: MasterAccountSource = 'master_admin_users';
         let { rows } = await client.query(
           `SELECT id, name, email, role, status, password_hash
            FROM master_admin_users 
@@ -53,6 +59,7 @@ export const MasterController = {
             );
             if (fallbackRes.rows.length > 0) {
               rows = fallbackRes.rows;
+              source = 'user_accounts';
             }
           } catch (_e) {
             // silent if table does not exist
@@ -71,6 +78,7 @@ export const MasterController = {
             );
             if (adminUsersRes.rows.length > 0) {
               rows = adminUsersRes.rows;
+              source = 'admin_users';
             }
           } catch (_e) {
             // silent
@@ -94,9 +102,9 @@ export const MasterController = {
           const { verify } = await import('argon2');
           isValid = await verify(user.password_hash, password);
         } catch {
-          if (user.password_hash === password) {
-            isValid = true;
-          }
+          // argon2 only. A stored value that is not a valid argon2 hash
+          // (plaintext, corrupt) is a failed login, never compared as text.
+          console.warn(`[auth] master login: unreadable password hash for ${source} id=${user.id}`);
         }
 
         if (!isValid) {
@@ -104,13 +112,14 @@ export const MasterController = {
           return;
         }
 
-        const rawRole = (user.role || '').toLowerCase();
-        const role = rawRole === 'super_admin' || rawRole === 'admin' ? 'admin' : rawRole;
+        const role = normalizeMasterRole(user.role);
         const token = signAccessToken({
           sub: String(user.id),
           email: user.email || 'master@drnarendran.com',
           role: role as any,
           tokenVersion: 0,
+          audience: MASTER_AUDIENCE,
+          source,
         });
 
         res.json({ token, role: user.role, name: user.name, email: user.email });

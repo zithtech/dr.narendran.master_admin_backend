@@ -11,6 +11,16 @@ import {
 } from '../../templates/passwordResetEmail.js';
 import { settingsService } from '../settings/settings.service.js';
 
+/** Account tables requestPasswordReset issues tokens for (password_reset_tokens.account_table). */
+type ResettableAccountTable = 'admin_users' | 'user_accounts' | 'master_admin_users';
+
+/** One fixed statement per table, keyed by the token's account_table: never user input. */
+const RESET_PASSWORD_UPDATE: Record<ResettableAccountTable, string> = {
+  admin_users: `UPDATE admin_users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+  user_accounts: `UPDATE user_accounts SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+  master_admin_users: `UPDATE master_admin_users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+};
+
 export function validatePasswordStrength(password: string): { isValid: boolean; errors: string[] } {
   const errors: string[] = [];
   if (!password || password.length < 8) {
@@ -37,12 +47,13 @@ export function validatePasswordStrength(password: string): { isValid: boolean; 
 async function verifyPasswordSafe(hashStr: string | null | undefined, plain: string): Promise<boolean> {
   if (!hashStr || !plain) return false;
   try {
-    const isValid = await verify(hashStr, plain);
-    if (isValid) return true;
+    return await verify(hashStr, plain);
   } catch {
-    // Argon2 threw (e.g. malformed or not argon2 hash)
+    // argon2 only. A stored value that is not a valid argon2 hash (plaintext,
+    // corrupt) is a failed login, never compared as text. Logged without the value.
+    console.warn('[auth] tenant login: unreadable password hash; run scripts/migrate-plaintext-passwords');
+    return false;
   }
-  return hashStr === plain;
 }
 
 export class TenantAuthService {
@@ -229,75 +240,6 @@ export class TenantAuthService {
     }
   }
 
-  async resetPassword(identifier: string, newPasswordPlain: string): Promise<boolean> {
-    const client = await pool.connect();
-    try {
-      const cleanIdentifier = (identifier || '').trim();
-      const passwordHash = await hash(newPasswordPlain);
-
-      let updated = false;
-
-      // 1. Check & update user_accounts
-      try {
-        const res = await client.query(
-          `UPDATE user_accounts 
-           SET password_hash = $1, updated_at = NOW() 
-           WHERE lower(username) = lower($2) 
-              OR lower(username) = lower(REGEXP_REPLACE($2, '\\s+', '', 'g'))
-           RETURNING id`,
-          [passwordHash, cleanIdentifier],
-        );
-        if (res.rowCount && res.rowCount > 0) updated = true;
-      } catch (_e) {}
-
-      // 2. Check & update admin_users
-      if (!updated) {
-        try {
-          const res = await client.query(
-            `UPDATE admin_users 
-             SET password_hash = $1, updated_at = NOW() 
-             WHERE lower(username) = lower($2) 
-             RETURNING id`,
-            [passwordHash, cleanIdentifier],
-          );
-          if (res.rowCount && res.rowCount > 0) updated = true;
-        } catch (_e) {}
-      }
-
-      // 3. Check & update master_admin_users
-      if (!updated) {
-        try {
-          const res = await client.query(
-            `UPDATE master_admin_users 
-             SET password_hash = $1, updated_at = NOW() 
-             WHERE lower(email) = lower($2) OR lower(name) = lower($2) 
-             RETURNING id`,
-            [passwordHash, cleanIdentifier],
-          );
-          if (res.rowCount && res.rowCount > 0) updated = true;
-        } catch (_e) {}
-      }
-
-      // 4. Check & update tenant_admin_master_login
-      if (!updated) {
-        try {
-          const res = await client.query(
-            `UPDATE tenant_admin_master_login 
-             SET password_hash = $1, updated_at = NOW() 
-             WHERE lower(username) = lower($2) 
-             RETURNING id`,
-            [passwordHash, cleanIdentifier],
-          );
-          if (res.rowCount && res.rowCount > 0) updated = true;
-        } catch (_e) {}
-      }
-
-      return updated;
-    } finally {
-      client.release();
-    }
-  }
-
   async initResetTokensTable(client: any): Promise<void> {
     await client.query(`
       CREATE TABLE IF NOT EXISTS password_reset_tokens (
@@ -315,7 +257,7 @@ export class TenantAuthService {
     `);
   }
 
-  async requestPasswordReset(identifier: string, origin?: string): Promise<{ message: string }> {
+  async requestPasswordReset(identifier: string): Promise<{ message: string }> {
     const client = await pool.connect();
     try {
       await this.initResetTokensTable(client);
@@ -386,8 +328,9 @@ export class TenantAuthService {
           [email.toLowerCase(), token, matchedUser.id, matchedUser.table, expiresAt],
         );
 
-        const appOrigin = origin || 'http://localhost:5173';
-        const cleanOrigin = appOrigin.replace(/\/+$/, '');
+        // Only the configured app URL: never the request's Origin/Referer, which
+        // would let anyone send a victim's reset token to their own site.
+        const cleanOrigin = env.APP_URL;
         const resetUrl = `${cleanOrigin}/reset-password?token=${token}`;
 
         let hospitalName = 'HMS Admin';
@@ -503,70 +446,53 @@ export class TenantAuthService {
       throw new Error(strength.errors.join(' '));
     }
 
+    // Hash before taking the transaction: argon2 is deliberately slow.
+    const passwordHash = await hash(newPasswordPlain);
+    const invalid = 'This password reset link is invalid, expired, or has already been used.';
+
     const client = await pool.connect();
     try {
       await this.initResetTokensTable(client);
+      await client.query('BEGIN');
 
+      // Claim the token in one statement: only an unused, unexpired token
+      // matches, and marking it used here means two concurrent requests with
+      // the same token cannot both succeed.
       const { rows } = await client.query(
-        `SELECT id, email, user_id, account_table, expires_at, used
-         FROM password_reset_tokens
-         WHERE token = $1`,
+        `UPDATE password_reset_tokens
+            SET used = true
+          WHERE token = $1 AND used = false AND expires_at > NOW()
+          RETURNING email, user_id, account_table`,
         [cleanToken],
       );
-
-      if (rows.length === 0 || rows[0].used || new Date(rows[0].expires_at) <= new Date()) {
-        throw new Error('This password reset link is invalid, expired, or has already been used.');
+      const claimed = rows[0] as
+        | { email: string; user_id: string | null; account_table: string | null }
+        | undefined;
+      const updateSql = claimed?.account_table
+        ? RESET_PASSWORD_UPDATE[claimed.account_table as ResettableAccountTable]
+        : undefined;
+      if (!claimed || !claimed.user_id || !updateSql) {
+        throw new Error(invalid);
       }
 
-      const tokenRecord = rows[0];
-      const email = tokenRecord.email;
-      const passwordHash = await hash(newPasswordPlain);
+      // Change the password of the one account the token was issued for,
+      // never every account in every table that shares the email.
+      const res = await client.query(updateSql, [passwordHash, claimed.user_id]);
+      if (!res.rowCount) {
+        throw new Error(invalid);
+      }
 
-      let updated = false;
-
-      try {
-        const res = await client.query(
-          `UPDATE user_accounts SET password_hash = $1, updated_at = NOW() WHERE lower(username) = lower($2) RETURNING id`,
-          [passwordHash, email],
-        );
-        if (res.rowCount && res.rowCount > 0) updated = true;
-      } catch (_e) {}
-
-      try {
-        const res = await client.query(
-          `UPDATE admin_users SET password_hash = $1, updated_at = NOW() WHERE lower(username) = lower($2) RETURNING id`,
-          [passwordHash, email],
-        );
-        if (res.rowCount && res.rowCount > 0) updated = true;
-      } catch (_e) {}
-
-      try {
-        const res = await client.query(
-          `UPDATE master_admin_users SET password_hash = $1, updated_at = NOW() WHERE lower(email) = lower($2) RETURNING id`,
-          [passwordHash, email],
-        );
-        if (res.rowCount && res.rowCount > 0) updated = true;
-      } catch (_e) {}
-
-      try {
-        const res = await client.query(
-          `UPDATE tenant_admin_master_login SET password_hash = $1, updated_at = NOW() WHERE lower(username) = lower($2) RETURNING id`,
-          [passwordHash, email],
-        );
-        if (res.rowCount && res.rowCount > 0) updated = true;
-      } catch (_e) {}
-
-      await client.query(
-        `UPDATE password_reset_tokens SET used = true WHERE id = $1`,
-        [tokenRecord.id],
-      );
-
+      // Any other outstanding links for this address stop working too.
       await client.query(
         `UPDATE password_reset_tokens SET used = true WHERE lower(email) = lower($1) AND used = false`,
-        [email],
+        [claimed.email],
       );
 
+      await client.query('COMMIT');
       return true;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
     } finally {
       client.release();
     }

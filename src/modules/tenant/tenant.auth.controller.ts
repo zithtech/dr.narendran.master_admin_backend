@@ -150,8 +150,8 @@ export const TenantAuthController = {
         return;
       }
 
-      const origin = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : undefined);
-      const result = await tenantAuthService.requestPasswordReset(email.trim(), origin as string | undefined);
+      // The reset link comes from APP_URL only: the Origin header is caller-controlled.
+      const result = await tenantAuthService.requestPasswordReset(email.trim());
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to process forgot password request.' });
@@ -179,46 +179,22 @@ export const TenantAuthController = {
 
   async resetPassword(req: Request, res: Response) {
     try {
+      // Only a valid, single-use, expiring token from the reset email can change
+      // a password. An identifier (username, email, phone) is never enough.
       const token = req.body.token;
       const newPassword = req.body.password || req.body.newPassword;
-      const identifier = req.body.identifier || req.body.username || req.body.email || req.body.phone;
 
-      if (token && typeof token === 'string' && token.trim()) {
-        if (!newPassword || typeof newPassword !== 'string') {
-          res.status(400).json({ error: 'New password is required.' });
-          return;
-        }
-
-        await tenantAuthService.resetPasswordWithToken(token.trim(), newPassword);
-        res.json({ message: 'Password has been reset successfully.' });
+      if (!token || typeof token !== 'string' || !token.trim()) {
+        res.status(400).json({ error: 'Reset token is required. Use the link from the password reset email.' });
+        return;
+      }
+      if (!newPassword || typeof newPassword !== 'string') {
+        res.status(400).json({ error: 'New password is required.' });
         return;
       }
 
-      if (identifier && typeof identifier === 'string') {
-        if (!newPassword) {
-          res.json({
-            message: 'If an account exists with this email, you will receive a password reset link.',
-            identifier: identifier.trim(),
-          });
-          return;
-        }
-
-        if (typeof newPassword !== 'string' || newPassword.length < 6) {
-          res.status(400).json({ error: 'Password must be at least 6 characters long.' });
-          return;
-        }
-
-        const updated = await tenantAuthService.resetPassword(identifier.trim(), newPassword);
-        if (!updated) {
-          res.status(404).json({ error: 'Account not found for the provided identifier.' });
-          return;
-        }
-
-        res.json({ message: 'Password has been reset successfully.' });
-        return;
-      }
-
-      res.status(400).json({ error: 'Reset token and new password are required.' });
+      await tenantAuthService.resetPasswordWithToken(token.trim(), newPassword);
+      res.json({ message: 'Password has been reset successfully.' });
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Failed to reset password.' });
     }

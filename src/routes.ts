@@ -10,12 +10,14 @@ export const apiRouter = createApiRouter();
 // Health endpoints
 apiRouter.use('/health', healthRouter);
 
-// Master platform admin routes
-apiRouter.use('/master', masterRouter);
-
-// Dedicated Hospital Tenants routes (new table CRUD)
+// Dedicated Hospital Tenants routes (new table CRUD). Mounted before /master
+// so these requests are authenticated once, by hospitalTenantsRouter.
 apiRouter.use('/master/hospital-tenants', hospitalTenantsRouter);
 apiRouter.use('/hospital-tenants', hospitalTenantsRouter);
+
+// Master platform admin routes. Only login, forgot-password and
+// reset-password are public; the rest require a master admin token.
+apiRouter.use('/master', masterRouter);
 
 // Tenant portal routes
 apiRouter.use('/tenant', tenantRouter);

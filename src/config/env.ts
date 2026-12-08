@@ -22,6 +22,19 @@ const cleanString = (def: string) =>
     .default(def)
     .transform(s => s.replace(/^["']|["']$/g, '').trim());
 
+/** An absolute http(s) URL with no trailing slash, e.g. https://admin.example.com */
+const appUrl = z
+  .string()
+  .transform(s => s.replace(/^["']|["']$/g, '').trim().replace(/\/+$/, ''))
+  .pipe(
+    z
+      .string()
+      .url('must be an absolute URL such as https://admin.example.com')
+      .refine(s => /^https?:\/\//i.test(s), 'must start with http:// or https://'),
+  );
+
+const DEV_APP_URL = 'http://localhost:5173';
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
@@ -46,6 +59,15 @@ const envSchema = z.object({
     .default('info'),
 
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:5174,http://localhost:3000'),
+
+  /**
+   * Public URL of the hospital admin app (dr.narendran.admin). Links in emails,
+   * such as password reset links, are built only from this, never from the
+   * request's Origin or Referer, which the caller controls. Required in production.
+   */
+  APP_URL: appUrl.optional(),
+  /** Public URL of the master dashboard (dr.master.admin). Defaults to APP_URL. */
+  MASTER_APP_URL: appUrl.optional(),
   TRUST_PROXY_HOPS: z.coerce.number().int().nonnegative().default(0),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(1000),
   SKIP_RATE_LIMIT: booleanFromEnv.default(false),
@@ -57,10 +79,24 @@ const envSchema = z.object({
   SYSTEM_SECURE: booleanFromEnv.default(true),
 });
 
-const parsed = envSchema.parse(process.env);
+const parsed = envSchema
+  .superRefine((v, ctx) => {
+    if (v.NODE_ENV === 'production' && !v.APP_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['APP_URL'],
+        message: 'APP_URL is required in production (used to build password reset links)',
+      });
+    }
+  })
+  .parse(process.env);
+
+const appUrlValue = parsed.APP_URL ?? DEV_APP_URL;
 
 export const env = {
   ...parsed,
+  APP_URL: appUrlValue,
+  MASTER_APP_URL: parsed.MASTER_APP_URL ?? appUrlValue,
   DATABASE_URL_ACTIVE: parsed.DATABASE_URL,
   IS_PRODUCTION: parsed.NODE_ENV === 'production',
   IS_DEVELOPMENT: parsed.NODE_ENV === 'development',
