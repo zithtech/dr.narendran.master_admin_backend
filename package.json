@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "create:master-admin": "tsx scripts/create-master-admin.ts",
     "test": "vitest run"
   },
   "dependencies": {
@@ -26,7 +27,7 @@
     "nodemailer": "^10.0.10",
     "pg": "8.23.0",
     "pino": "^10.3.1",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/cors": "2.8.19",

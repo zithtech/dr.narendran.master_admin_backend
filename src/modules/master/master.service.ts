@@ -4,6 +4,11 @@ import { pool } from '../../db/pool.js';
 import { getTenantPool } from '../../db/tenant-pool.js';
 import { env } from '../../config/env.js';
 import { ConflictError } from '../../http/errors.js';
+import {
+  normalizeNewTenantDbName,
+  quoteDbName,
+  tenantConnectionString as buildTenantConnectionString,
+} from '../../db/tenant-db-name.js';
 import pg from 'pg';
 import * as pgMigrate from 'node-pg-migrate';
 import crypto from 'crypto';
@@ -59,19 +64,10 @@ export async function ensureMasterTables(client?: any): Promise<void> {
       );
     `);
 
-    // Check if master_admin_users has any users; if not, seed default admin
-    const countRes = await dbClient.query('SELECT COUNT(*) as count FROM master_admin_users');
-    if (parseInt(countRes.rows[0]?.count || '0', 10) === 0) {
-      const { hash } = await import('argon2');
-      const pwdHash = await hash('admin');
-      await dbClient.query(`
-        INSERT INTO master_admin_users (name, email, password_hash, role, status)
-        VALUES 
-          ('Master Admin', 'master@drnarendran.com', $1, 'Super Admin', 'ACTIVE'),
-          ('Admin', 'admin', $1, 'Super Admin', 'ACTIVE')
-        ON CONFLICT DO NOTHING
-      `, [pwdHash]);
-    }
+    // No account is created here. An empty master_admin_users stays empty
+    // until the first Master Admin is created with
+    // `npm run create:master-admin` (scripts/create-master-admin.ts), which reads
+    // the credentials from the environment. There are no default credentials.
     masterTablesEnsured = true;
   } catch (err) {
     console.error('Error auto-creating master tables:', err);
@@ -91,7 +87,8 @@ export class MasterService {
     databaseName: string,
     status: 'ACTIVE' | 'INACTIVE',
   ) {
-    const cleanDbName = databaseName.trim().toLowerCase();
+    // Lowercased, then checked against TENANT_DB_NAME_PATTERN (400 if invalid).
+    const cleanDbName = normalizeNewTenantDbName(databaseName);
     const cleanTenantName = tenantName.trim();
 
     const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase(); // e.g., 'A1B2C3'
@@ -141,7 +138,7 @@ export class MasterService {
       await client.query('COMMIT');
 
       console.log(`Creating PostgreSQL database: ${cleanDbName}`);
-      await client.query(`CREATE DATABASE "${cleanDbName}"`);
+      await client.query(`CREATE DATABASE ${quoteDbName(cleanDbName)}`);
     } catch (error: any) {
       try {
         await client.query('ROLLBACK');
@@ -166,9 +163,7 @@ export class MasterService {
 
     console.log(`Running tenant schema migrations for ${cleanDbName}`);
 
-    const masterUrl = new URL(env.DATABASE_URL_ACTIVE);
-    masterUrl.pathname = `/${cleanDbName}`;
-    const tenantConnectionString = masterUrl.toString();
+    const tenantConnectionString = buildTenantConnectionString(cleanDbName);
 
     const tenantClient = new pg.Client({
       connectionString: tenantConnectionString,
@@ -214,7 +209,7 @@ export class MasterService {
                WHERE pg_stat_activity.datname = $1 AND pid <> pg_backend_pid()`,
               [cleanDbName],
             );
-            await cleanupClient.query(`DROP DATABASE IF EXISTS "${cleanDbName}"`);
+            await cleanupClient.query(`DROP DATABASE IF EXISTS ${quoteDbName(cleanDbName)}`);
             console.log(`Cleaned up failed tenant database ${cleanDbName}`);
           } finally {
             cleanupClient.release();
@@ -285,6 +280,9 @@ export class MasterService {
       }
       databaseName = rows[0].database_name;
       tenantName = rows[0].tenant_name;
+      // Check the stored name before anything is deleted, so a bad name cannot
+      // leave the registry row gone and the database still there.
+      const quotedDbName = quoteDbName(databaseName);
 
       console.log(
         `Starting hard delete of tenant ${tenantName} (ID: ${tenantId}, DB: ${databaseName})`,
@@ -302,7 +300,7 @@ export class MasterService {
         [databaseName],
       );
 
-      await client.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+      await client.query(`DROP DATABASE IF EXISTS ${quotedDbName}`);
 
       console.log(`Tenant ${tenantName} deleted successfully`);
       return { success: true };

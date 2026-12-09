@@ -2,7 +2,6 @@ import type { RequestHandler } from 'express';
 
 import { pool } from '../../db/pool.js';
 import {
-  MASTER_AUDIENCE,
   normalizeMasterRole,
   verifyAccessToken,
   type AccessTokenPayload,
@@ -44,7 +43,7 @@ export const requireMasterAuth: RequestHandler = async (req, _res, next) => {
     const token = bearerToken(req.headers.authorization);
     if (!token) throw new UnauthorizedError('Authentication required.');
 
-    const user = verifyAccessToken(token, { audience: MASTER_AUDIENCE });
+    const user = verifyAccessToken(token, 'master');
     // Normalised again so tokens issued before roles were normalised at login
     // (e.g. 'super admin' from a 'Super Admin' account) keep working.
     if (normalizeMasterRole(user.role) !== 'admin') {

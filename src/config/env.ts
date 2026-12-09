@@ -68,6 +68,11 @@ const envSchema = z.object({
   APP_URL: appUrl.optional(),
   /** Public URL of the master dashboard (dr.master.admin). Defaults to APP_URL. */
   MASTER_APP_URL: appUrl.optional(),
+  /**
+   * Login portal linked from tenant welcome emails ("Log in to the Admin
+   * Portal at ..."). Defaults to APP_URL; set it when hospitals sign in elsewhere.
+   */
+  PORTAL_URL: appUrl.optional(),
   TRUST_PROXY_HOPS: z.coerce.number().int().nonnegative().default(0),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(1000),
   SKIP_RATE_LIMIT: booleanFromEnv.default(false),
@@ -85,7 +90,7 @@ const parsed = envSchema
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['APP_URL'],
-        message: 'APP_URL is required in production (used to build password reset links)',
+        message: 'APP_URL is required in production (used to build reset and welcome email links)',
       });
     }
   })
@@ -97,6 +102,7 @@ export const env = {
   ...parsed,
   APP_URL: appUrlValue,
   MASTER_APP_URL: parsed.MASTER_APP_URL ?? appUrlValue,
+  PORTAL_URL: parsed.PORTAL_URL ?? appUrlValue,
   DATABASE_URL_ACTIVE: parsed.DATABASE_URL,
   IS_PRODUCTION: parsed.NODE_ENV === 'production',
   IS_DEVELOPMENT: parsed.NODE_ENV === 'development',

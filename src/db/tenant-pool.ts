@@ -1,6 +1,7 @@
 /* eslint-disable */
 import pg from 'pg';
 import { env } from '../config/env.js';
+import { tenantConnectionString as buildTenantConnectionString } from './tenant-db-name.js';
 
 const { Pool } = pg;
 
@@ -20,10 +21,8 @@ export function getTenantPool(databaseName: string): pg.Pool {
     `Creating new Postgres pool for tenant database: ${databaseName}`,
   );
 
-  // Parse the master connection string and replace the database name
-  const masterUrl = new URL(env.DATABASE_URL_ACTIVE);
-  masterUrl.pathname = `/${databaseName}`;
-  const tenantConnectionString = masterUrl.toString();
+  // Master connection string with the (checked, URL-encoded) tenant database name
+  const tenantConnectionString = buildTenantConnectionString(databaseName);
 
   const newPool = new Pool({
     connectionString: tenantConnectionString,

@@ -112,132 +112,41 @@ export class TenantAuthService {
     }
   }
 
+  /**
+   * Login for admin_users accounts only. It used to try admin_users,
+   * user_accounts, master_admin_users and tenant_admin_master_login in turn,
+   * with no tenant scope, so platform owners, tenant admins, doctors and
+   * patients could all obtain a token here. Each of those has its own login:
+   * /master/login, /tenant/auth/login (tenant-scoped), and the hospital app.
+   */
   async adminLogin(username: string, passwordPlain: string) {
-    const client = await pool.connect();
+    const cleanIdentifier = (username || '').trim();
+    let rows: any[] = [];
     try {
-      const cleanIdentifier = (username || '').trim();
-
-      // 1. Check admin_users table
-      try {
-        const { rows } = await client.query(
-          `SELECT a.id, a.username, a.password_hash, a.role, a.status
-           FROM admin_users a
-           WHERE lower(a.username) = lower($1)`,
-          [cleanIdentifier],
-        );
-
-        if (rows.length > 0) {
-          const user = rows[0];
-          const isValid = await verifyPasswordSafe(user.password_hash, passwordPlain);
-          if (isValid) {
-            if (user.status && user.status.toUpperCase() !== 'ACTIVE') {
-              throw new Error('Account is inactive');
-            }
-            return {
-              id: user.id,
-              username: user.username,
-              role: user.role,
-            };
-          }
-        }
-      } catch (err: any) {
-        if (err.message === 'Account is inactive') {
-          throw err;
-        }
-      }
-
-      // 2. Check user_accounts table
-      try {
-        const { rows } = await client.query(
-          `SELECT id, username, password_hash, role, status
-           FROM user_accounts
-           WHERE lower(username) = lower($1)
-              OR lower(username) = lower(REGEXP_REPLACE($1, '\\s+', '', 'g'))`,
-          [cleanIdentifier],
-        );
-
-        if (rows.length > 0) {
-          const user = rows[0];
-          const isValid = await verifyPasswordSafe(user.password_hash, passwordPlain);
-          if (isValid) {
-            if (user.status && user.status.toUpperCase() !== 'ACTIVE') {
-              throw new Error('Account is inactive');
-            }
-            return {
-              id: user.id,
-              username: user.username,
-              role: user.role,
-            };
-          }
-        }
-      } catch (err: any) {
-        if (err.message === 'Account is inactive') {
-          throw err;
-        }
-      }
-
-      // 3. Check master_admin_users table
-      try {
-        const { rows } = await client.query(
-          `SELECT id, name, email, password_hash, role, status
-           FROM master_admin_users
-           WHERE lower(email) = lower($1) OR lower(name) = lower($1)`,
-          [cleanIdentifier],
-        );
-
-        if (rows.length > 0) {
-          const user = rows[0];
-          const isValid = await verifyPasswordSafe(user.password_hash, passwordPlain);
-          if (isValid) {
-            if (user.status && user.status.toUpperCase() !== 'ACTIVE') {
-              throw new Error('Account is inactive');
-            }
-            return {
-              id: user.id,
-              username: user.email || user.name,
-              role: user.role || 'SUPER_ADMIN',
-            };
-          }
-        }
-      } catch (err: any) {
-        if (err.message === 'Account is inactive') {
-          throw err;
-        }
-      }
-
-      // 4. Check tenant_admin_master_login table
-      try {
-        const { rows } = await client.query(
-          `SELECT id, username, password_hash, role, status
-           FROM tenant_admin_master_login
-           WHERE lower(username) = lower($1)`,
-          [cleanIdentifier],
-        );
-
-        if (rows.length > 0) {
-          const user = rows[0];
-          const isValid = await verifyPasswordSafe(user.password_hash, passwordPlain);
-          if (isValid) {
-            if (user.status && user.status.toUpperCase() !== 'ACTIVE') {
-              throw new Error('Account is inactive');
-            }
-            return {
-              id: user.id,
-              username: user.username,
-              role: user.role || 'ADMIN',
-            };
-          }
-        }
-      } catch (err: any) {
-        if (err.message === 'Account is inactive') {
-          throw err;
-        }
-      }
-
-      throw new Error('Invalid credentials');
-    } finally {
-      client.release();
+      ({ rows } = await pool.query(
+        `SELECT id, username, password_hash, role, status
+           FROM admin_users
+          WHERE lower(username) = lower($1)`,
+        [cleanIdentifier],
+      ));
+    } catch (err: any) {
+      // No admin_users table (e.g. a fresh database): no such account, as before.
+      if (err?.code !== '42P01') throw err;
     }
+
+    const user = rows[0];
+    // Same message whether the account is missing or the password is wrong.
+    if (!user || !(await verifyPasswordSafe(user.password_hash, passwordPlain))) {
+      throw new Error('Invalid credentials');
+    }
+    if (user.status && String(user.status).toUpperCase() !== 'ACTIVE') {
+      throw new Error('Account is inactive');
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+    };
   }
 
   async initResetTokensTable(client: any): Promise<void> {
@@ -386,7 +295,10 @@ export class TenantAuthService {
           });
         } catch (mailErr: any) {
           console.warn(`[TenantAuthService] Could not send password reset email to ${email}:`, mailErr?.message || mailErr);
-          console.info(`[TenantAuthService] Reset password link (development): ${resetUrl}`);
+          // The link carries a live reset token: never write it to production logs.
+          if (env.IS_DEVELOPMENT) {
+            console.info(`[TenantAuthService] Reset password link (development): ${resetUrl}`);
+          }
         }
       }
 

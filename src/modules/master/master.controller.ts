@@ -2,11 +2,11 @@
 // @ts-nocheck
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE } from '../../db/tenant-db-name.js';
 import { pool } from '../../db/pool.js';
 import { masterService, ensureMasterTables } from './master.service.js';
 import { env } from '../../config/env.js';
 import {
-  MASTER_AUDIENCE,
   normalizeMasterRole,
   signAccessToken,
   type MasterAccountSource,
@@ -19,7 +19,11 @@ const loginSchema = z.object({
 
 const createTenantSchema = z.object({
   tenantName: z.string().min(2),
-  databaseName: z.string().min(2),
+  // Same rule the service enforces; lowercased first, as before.
+  databaseName: z
+    .string()
+    .transform((s) => s.trim().toLowerCase())
+    .pipe(z.string().regex(TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE)),
   status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
 });
 
@@ -113,12 +117,11 @@ export const MasterController = {
         }
 
         const role = normalizeMasterRole(user.role);
-        const token = signAccessToken({
+        const token = signAccessToken('master', {
           sub: String(user.id),
           email: user.email || 'master@drnarendran.com',
           role: role as any,
           tokenVersion: 0,
-          audience: MASTER_AUDIENCE,
           source,
         });
 

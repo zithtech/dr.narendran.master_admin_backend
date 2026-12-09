@@ -3,7 +3,7 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { tenantAuthService } from './tenant.auth.service.js';
-import { signAccessToken } from '../auth/tokens.js';
+import { normalizeMasterRole, signAccessToken } from '../auth/tokens.js';
 import { settingsService } from '../settings/settings.service.js';
 
 const loginSchema = z.preprocess(
@@ -34,21 +34,16 @@ export const TenantAuthController = {
         password,
       );
 
-      const rawRole = (user.role || '').toLowerCase();
-      const role =
-        rawRole === 'super_admin' || rawRole === 'admin'
-          ? 'admin'
-          : rawRole === 'doctor'
-          ? 'doctor'
-          : rawRole === 'patient'
-          ? 'patient'
-          : 'admin';
+      // The stored role, normalised; an unknown role is no longer promoted to 'admin'.
+      const role = normalizeMasterRole(user.role);
 
-      const token = signAccessToken({
+      // Tenant token: its own issuer and key, scoped to this tenant.
+      const token = signAccessToken('tenant', {
         sub: String(user.id),
         email: user.username || 'admin@drnarendran.com',
         role,
         tokenVersion: 0,
+        tenantCode,
       });
 
       let settings: any = null;
@@ -97,19 +92,16 @@ export const TenantAuthController = {
 
       const user = await tenantAuthService.adminLogin(username.trim(), password);
 
-      const rawRole = (user.role || '').toLowerCase();
-      const role =
-        rawRole === 'super_admin' || rawRole === 'admin'
-          ? 'admin'
-          : rawRole === 'doctor'
-          ? 'doctor'
-          : 'admin';
+      // The stored role, normalised; an unknown role is no longer promoted to 'admin'.
+      const role = normalizeMasterRole(user.role);
 
-      const token = signAccessToken({
+      // admin_users token: its own issuer and key, not usable as a master or tenant token.
+      const token = signAccessToken('hospital_admin', {
         sub: String(user.id),
         email: user.username || 'admin@drnarendran.com',
         role,
         tokenVersion: 0,
+        source: 'admin_users',
       });
 
       let settings: any = null;

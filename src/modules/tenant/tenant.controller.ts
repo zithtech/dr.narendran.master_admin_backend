@@ -97,12 +97,15 @@ export const TenantController = {
           return;
         }
 
-        const jwt = await import('jsonwebtoken');
-        const token = jwt.default.sign(
-          { id: user.id, role: user.role, tenantDb: user.database_name },
-          env.JWT_SECRET,
-          { expiresIn: env.JWT_EXPIRES_IN as any },
-        );
+        // Same tenant token as /tenant/auth/login (own issuer and key, tenant-scoped).
+        const { normalizeMasterRole, signAccessToken } = await import('../auth/tokens.js');
+        const token = signAccessToken('tenant', {
+          sub: String(user.id),
+          email: username,
+          role: normalizeMasterRole(user.role),
+          tokenVersion: 0,
+          tenantCode,
+        });
 
         res.json({ token, role: user.role });
       } finally {
