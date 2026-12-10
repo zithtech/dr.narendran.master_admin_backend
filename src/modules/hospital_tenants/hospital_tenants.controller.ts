@@ -1,5 +1,7 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { ConflictError } from '../../http/errors.js';
+import { toAppError } from '../../http/toAppError.js';
 import {
   hospitalTenantsService,
   type CreateHospitalTenantInput,
@@ -69,10 +71,8 @@ export const HospitalTenantsController = {
 
       const tenants = await hospitalTenantsService.list(search, status);
       res.json(tenants);
-    } catch (err: unknown) {
-      const error = err as Error;
-      console.error('[HospitalTenantsController.list] error:', error);
-      res.status(500).json({ error: 'Failed to fetch hospital tenants', details: error?.message });
+    } catch (err) {
+      throw toAppError(err, 'Failed to fetch hospital tenants');
     }
   },
 
@@ -87,10 +87,8 @@ export const HospitalTenantsController = {
         return void res.status(404).json({ error: 'Tenant not found' });
       }
       res.json(tenant);
-    } catch (err: unknown) {
-      const error = err as Error;
-      console.error('[HospitalTenantsController.getById] error:', error);
-      res.status(500).json({ error: 'Failed to fetch tenant', details: error?.message });
+    } catch (err) {
+      throw toAppError(err, 'Failed to fetch tenant');
     }
   },
 
@@ -130,22 +128,15 @@ export const HospitalTenantsController = {
         message: 'Hospital tenant created successfully',
         data: tenant,
       });
-    } catch (err: unknown) {
-      const error = err as { code?: string; message?: string; issues?: Array<{ message: string }> };
-      if (err instanceof z.ZodError) {
-        return void res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid input data' });
-      }
-
-      if (error?.code === '23505') {
+    } catch (err) {
+      if ((err as { code?: string })?.code === '23505') {
         const body = req.body as Record<string, unknown>;
-        return void res.status(409).json({
-          error: `Tenant code "${String(body['tenant_code'] ?? body['tenantCode'] ?? '')}" already exists. Please use a unique tenant code.`,
-          details: error.message,
-        });
+        throw new ConflictError(
+          `Tenant code "${String(body['tenant_code'] ?? body['tenantCode'] ?? '')}" already exists. Please use a unique tenant code.`,
+          { cause: err },
+        );
       }
-
-      console.error('[HospitalTenantsController.create] error:', err);
-      res.status(500).json({ error: error?.message ?? 'Failed to create tenant' });
+      throw toAppError(err, 'Failed to create tenant');
     }
   },
 
@@ -202,14 +193,8 @@ export const HospitalTenantsController = {
         message: 'Hospital tenant updated successfully',
         data: tenant,
       });
-    } catch (err: unknown) {
-      const error = err as { message?: string; issues?: Array<{ message: string }> };
-      if (err instanceof z.ZodError) {
-        return void res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid input data' });
-      }
-
-      console.error('[HospitalTenantsController.update] error:', err);
-      res.status(500).json({ error: error?.message ?? 'Failed to update tenant' });
+    } catch (err) {
+      throw toAppError(err, 'Failed to update tenant');
     }
   },
 
@@ -225,10 +210,8 @@ export const HospitalTenantsController = {
         return void res.status(404).json({ error: 'Tenant not found' });
       }
       res.json({ message: 'Hospital tenant deleted successfully' });
-    } catch (err: unknown) {
-      const error = err as Error;
-      console.error('[HospitalTenantsController.delete] error:', error);
-      res.status(500).json({ error: error?.message ?? 'Failed to delete tenant' });
+    } catch (err) {
+      throw toAppError(err, 'Failed to delete tenant');
     }
   },
 
@@ -248,10 +231,8 @@ export const HospitalTenantsController = {
         message: 'Welcome email sent successfully',
         messageId: result.messageId,
       });
-    } catch (err: unknown) {
-      const error = err as Error;
-      console.error('[HospitalTenantsController.resendWelcomeEmail] error:', error);
-      res.status(500).json({ error: error?.message ?? 'Failed to send welcome email' });
+    } catch (err) {
+      throw toAppError(err, 'Failed to send welcome email');
     }
   },
 };

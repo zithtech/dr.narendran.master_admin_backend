@@ -3,7 +3,7 @@
 import { pool } from '../../db/pool.js';
 import { getTenantPool } from '../../db/tenant-pool.js';
 import { env } from '../../config/env.js';
-import { ConflictError } from '../../http/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../http/errors.js';
 import pg from 'pg';
 import * as pgMigrate from 'node-pg-migrate';
 import crypto from 'crypto';
@@ -224,7 +224,7 @@ export class MasterService {
         }
       }
 
-      throw new Error(`Tenant database schema setup failed: ${error.message || error}`);
+      throw new Error('Tenant database schema setup failed', { cause: error });
     } finally {
       await tenantClient.end();
     }
@@ -281,7 +281,7 @@ export class MasterService {
         [tenantId],
       );
       if (rows.length === 0) {
-        throw new Error('Tenant not found');
+        throw new NotFoundError('Tenant');
       }
       databaseName = rows[0].database_name;
       tenantName = rows[0].tenant_name;
@@ -348,7 +348,7 @@ export class MasterService {
         'SELECT database_name FROM tenants WHERE id = $1',
         [tenantId],
       );
-      if (tenantRows.length === 0) throw new Error('Tenant not found');
+      if (tenantRows.length === 0) throw new NotFoundError('Tenant');
       const databaseName = tenantRows[0].database_name;
 
       const { rows } = await client.query(
@@ -372,7 +372,7 @@ export class MasterService {
       return rows[0];
     } catch (err: any) {
       if (err.code === '23505') {
-        throw new Error('Admin username already exists');
+        throw new BadRequestError('Admin username already exists');
       }
       throw err;
     } finally {
@@ -396,7 +396,7 @@ export class MasterService {
         [adminId],
       );
 
-      if (adminRows.length === 0) throw new Error('Admin not found');
+      if (adminRows.length === 0) throw new NotFoundError('Admin');
       const { username, database_name } = adminRows[0];
 
       await client.query(
@@ -434,7 +434,7 @@ export class MasterService {
         [adminId],
       );
 
-      if (adminRows.length === 0) throw new Error('Admin not found');
+      if (adminRows.length === 0) throw new NotFoundError('Admin');
       const { username, database_name } = adminRows[0];
 
       await client.query(
@@ -478,7 +478,7 @@ export class MasterService {
         [adminId],
       );
 
-      if (adminRows.length === 0) throw new Error('Admin not found');
+      if (adminRows.length === 0) throw new NotFoundError('Admin');
       const { old_username, database_name } = adminRows[0];
 
       let passwordHash: string | undefined;
@@ -560,7 +560,7 @@ export class MasterService {
       }
     } catch (err: any) {
       if (err.code === '23505') {
-        throw new Error('Admin username already exists');
+        throw new BadRequestError('Admin username already exists');
       }
       throw err;
     } finally {
@@ -581,7 +581,7 @@ export class MasterService {
         [adminId],
       );
 
-      if (adminRows.length === 0) throw new Error('Admin not found');
+      if (adminRows.length === 0) throw new NotFoundError('Admin');
       const { username, database_name } = adminRows[0];
 
       await client.query(
@@ -637,7 +637,7 @@ export class MasterService {
       );
       return rows[0];
     } catch (err: any) {
-      if (err.code === '23505') throw new Error('Email already exists');
+      if (err.code === '23505') throw new BadRequestError('Email already exists');
       throw err;
     } finally {
       client.release();
@@ -790,7 +790,7 @@ export class MasterService {
       );
 
       if (rows.length === 0) {
-        throw new Error('Invalid or expired token');
+        throw new BadRequestError('Invalid or expired token');
       }
 
       const userId = rows[0].id;
