@@ -23,7 +23,6 @@
 import { hash } from 'argon2';
 
 import { pool } from '../src/db/pool.js';
-import { ensureMasterTables } from '../src/modules/master/master.service.js';
 import { validatePasswordStrength } from '../src/modules/tenant/tenant.auth.service.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -52,8 +51,14 @@ function readInput(): { email: string; password: string; name: string } {
 async function main(): Promise<void> {
   const { email, password, name } = readInput();
 
-  // Creates the master tables on a fresh database (it no longer seeds anything).
-  await ensureMasterTables();
+  // The master tables come from migrations; stop with a clear message if they are missing.
+  const { rows: tableRows } = await pool.query<{ exists: boolean }>(
+    "SELECT to_regclass('public.master_admin_users') IS NOT NULL AS exists",
+  );
+  if (!tableRows[0]?.exists) {
+    console.error('The master_admin_users table does not exist. Run `npm run migrate:up` first.');
+    process.exit(1);
+  }
   const passwordHash = await hash(password);
 
   const client = await pool.connect();

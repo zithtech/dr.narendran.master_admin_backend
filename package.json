@@ -13,6 +13,10 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "create:master-admin": "tsx scripts/create-master-admin.ts",
+    "migrate": "node --import tsx ./node_modules/node-pg-migrate/bin/node-pg-migrate.js --check-order false --migrations-table pgmigrations_master",
+    "migrate:up": "npm run migrate -- up",
+    "migrate:down": "npm run migrate -- down",
+    "migrate:create": "npm run migrate -- create",
     "test": "vitest run"
   },
   "dependencies": {

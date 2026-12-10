@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE } from '../../db/tenant-db-name.js';
 import { pool } from '../../db/pool.js';
-import { masterService, ensureMasterTables } from './master.service.js';
+import { masterService } from './master.service.js';
 import { env } from '../../config/env.js';
 import {
   normalizeMasterRole,
@@ -39,8 +39,6 @@ export const MasterController = {
 
       const client = await pool.connect();
       try {
-        await ensureMasterTables(client);
-
         let source: MasterAccountSource = 'master_admin_users';
         let { rows } = await client.query(
           `SELECT id, name, email, role, status, password_hash
@@ -182,7 +180,6 @@ export const MasterController = {
   async listTenants(req: Request, res: Response) {
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(
         'SELECT id, tenant_code, tenant_name, database_name, status, created_at FROM tenants ORDER BY created_at DESC',
       );
@@ -198,7 +195,6 @@ export const MasterController = {
     const { id } = req.params;
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(
         'SELECT id, tenant_code, tenant_name, database_name, status, created_at FROM tenants WHERE id = $1',
         [id],

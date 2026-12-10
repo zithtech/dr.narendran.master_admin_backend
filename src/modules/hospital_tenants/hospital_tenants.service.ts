@@ -2,8 +2,6 @@ import { pool } from '../../db/pool.js';
 import crypto from 'crypto';
 import { sendTenantWelcomeEmail } from '../../services/email.service.js';
 
-let tableEnsured = false;
-
 export interface HospitalTenantRecord {
   id: string;
   tenant_name: string;
@@ -70,43 +68,6 @@ export function formatCompositeAddress(input: {
   return input.address?.trim() || null;
 }
 
-export async function ensureHospitalTenantsTable(): Promise<void> {
-  if (tableEnsured) return;
-  const client = await pool.connect();
-  try {
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS hospital_tenants (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        tenant_name VARCHAR(255) NOT NULL,
-        tenant_code VARCHAR(50) NOT NULL UNIQUE,
-        email VARCHAR(255),
-        phone VARCHAR(50),
-        address TEXT,
-        address_line1 TEXT,
-        address_line2 TEXT,
-        city VARCHAR(100),
-        state VARCHAR(100),
-        pincode VARCHAR(20),
-        status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-
-      ALTER TABLE hospital_tenants ADD COLUMN IF NOT EXISTS address_line1 TEXT;
-      ALTER TABLE hospital_tenants ADD COLUMN IF NOT EXISTS address_line2 TEXT;
-      ALTER TABLE hospital_tenants ADD COLUMN IF NOT EXISTS city VARCHAR(100);
-      ALTER TABLE hospital_tenants ADD COLUMN IF NOT EXISTS state VARCHAR(100);
-      ALTER TABLE hospital_tenants ADD COLUMN IF NOT EXISTS pincode VARCHAR(20);
-
-      CREATE INDEX IF NOT EXISTS idx_hospital_tenants_code ON hospital_tenants(tenant_code);
-      CREATE INDEX IF NOT EXISTS idx_hospital_tenants_status ON hospital_tenants(status);
-    `);
-    tableEnsured = true;
-  } finally {
-    client.release();
-  }
-}
-
 function generateTenantCode(): string {
   const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `T-${rand}`;
@@ -114,7 +75,6 @@ function generateTenantCode(): string {
 
 export const hospitalTenantsService = {
   async list(search?: string | undefined, status?: string | undefined): Promise<HospitalTenantRecord[]> {
-    await ensureHospitalTenantsTable();
     const client = await pool.connect();
     try {
       const conditions: string[] = [];
@@ -161,7 +121,6 @@ export const hospitalTenantsService = {
   },
 
   async getById(id: string): Promise<HospitalTenantRecord | null> {
-    await ensureHospitalTenantsTable();
     const client = await pool.connect();
     try {
       const { rows } = await client.query(
@@ -177,7 +136,6 @@ export const hospitalTenantsService = {
   },
 
   async create(input: CreateHospitalTenantInput): Promise<HospitalTenantRecord> {
-    await ensureHospitalTenantsTable();
     const client = await pool.connect();
     try {
       let code = input.tenant_code ? input.tenant_code.trim().toUpperCase() : generateTenantCode();
@@ -240,7 +198,6 @@ export const hospitalTenantsService = {
   },
 
   async update(id: string, input: UpdateHospitalTenantInput): Promise<HospitalTenantRecord | null> {
-    await ensureHospitalTenantsTable();
     const client = await pool.connect();
     try {
       const fields: string[] = [];
@@ -331,7 +288,6 @@ export const hospitalTenantsService = {
   },
 
   async delete(id: string): Promise<boolean> {
-    await ensureHospitalTenantsTable();
     const client = await pool.connect();
     try {
       const { rowCount } = await client.query('DELETE FROM hospital_tenants WHERE id = $1', [id]);
