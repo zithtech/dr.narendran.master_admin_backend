@@ -35,9 +35,12 @@ export function buildApp(): Express {
 
   app.use((req, res, next) => {
     const start = Date.now();
+    /* Path only: query strings can carry tokens and patient data. Read it now,
+       because Express strips the mount prefix from req.path inside routers. */
+    const { path: requestPath } = req;
     res.on('finish', () => {
       const ms = Date.now() - start;
-      console.log(`[${req.method}] ${req.url} - ${res.statusCode} [${ms}ms]`);
+      console.log(`[${req.method}] ${requestPath} - ${res.statusCode} [${ms}ms]`);
     });
     next();
   });
