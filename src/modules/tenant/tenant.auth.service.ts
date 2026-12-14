@@ -16,9 +16,9 @@ type ResettableAccountTable = 'admin_users' | 'user_accounts' | 'master_admin_us
 
 /** One fixed statement per table, keyed by the token's account_table: never user input. */
 const RESET_PASSWORD_UPDATE: Record<ResettableAccountTable, string> = {
-  admin_users: `UPDATE admin_users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-  user_accounts: `UPDATE user_accounts SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
-  master_admin_users: `UPDATE master_admin_users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+  admin_users: `UPDATE admin_users SET password_hash = $1, token_version = COALESCE(token_version, 0) + 1, updated_at = NOW() WHERE id = $2`,
+  user_accounts: `UPDATE user_accounts SET password_hash = $1, token_version = COALESCE(token_version, 0) + 1, updated_at = NOW() WHERE id = $2`,
+  master_admin_users: `UPDATE master_admin_users SET password_hash = $1, token_version = COALESCE(token_version, 0) + 1, updated_at = NOW() WHERE id = $2`,
 };
 
 export function validatePasswordStrength(password: string): { isValid: boolean; errors: string[] } {

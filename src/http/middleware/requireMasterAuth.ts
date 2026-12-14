@@ -18,9 +18,9 @@ declare module 'express-serve-static-core' {
 
 /** Where each login source keeps its accounts. Fixed strings, never user input. */
 const ACCOUNT_LOOKUP: Record<MasterAccountSource, string> = {
-  master_admin_users: `SELECT status FROM master_admin_users WHERE id::text = $1`,
-  user_accounts: `SELECT status FROM user_accounts WHERE id::text = $1 AND LOWER(role) IN ('admin', 'super_admin')`,
-  admin_users: `SELECT status FROM admin_users WHERE id::text = $1`,
+  master_admin_users: `SELECT status, role, COALESCE(token_version, 0) AS token_version FROM master_admin_users WHERE id::text = $1`,
+  user_accounts: `SELECT status, role, COALESCE(token_version, 0) AS token_version FROM user_accounts WHERE id::text = $1`,
+  admin_users: `SELECT status, role, COALESCE(token_version, 0) AS token_version FROM admin_users WHERE id::text = $1`,
 };
 
 function bearerToken(header: string | undefined): string | null {
@@ -53,14 +53,32 @@ export const requireMasterAuth: RequestHandler = async (req, _res, next) => {
     const lookup = ACCOUNT_LOOKUP[user.source ?? 'master_admin_users'];
     // A database error propagates as a 500: the request is refused (fail
     // closed) but the session is not ended over a transient outage.
-    const { rows } = await pool.query<{ status: string | null }>(lookup, [user.sub]);
+    const { rows } = await pool.query<{
+      status: string | null;
+      role: string | null;
+      token_version: number | string | null;
+    }>(lookup, [user.sub]);
     if (rows.length === 0) throw new UnauthorizedError('This account no longer exists.');
-    const status = rows[0]?.status;
-    if (typeof status === 'string' && status.toUpperCase() !== 'ACTIVE') {
+
+    const account = rows[0]!;
+    if (typeof account.status === 'string' && account.status.toUpperCase() !== 'ACTIVE') {
       throw new UnauthorizedError('This account is inactive.');
     }
 
-    req.masterUser = user;
+    const authoritativeRole = normalizeMasterRole(account.role);
+    if (authoritativeRole !== 'admin') {
+      throw new ForbiddenError('Master administrator access is required.');
+    }
+
+    const persistedVersion = Number(account.token_version ?? 0);
+    if (user.tokenVersion !== persistedVersion) {
+      throw new UnauthorizedError('Your session has been revoked. Please log in again.');
+    }
+
+    req.masterUser = {
+      ...user,
+      role: authoritativeRole,
+    };
     next();
   } catch (err) {
     next(err);

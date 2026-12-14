@@ -8,8 +8,13 @@ import type { MigrationBuilder } from 'node-pg-migrate';
  * TenantAuthService.initResetTokensTable). Every statement is idempotent because
  * existing master databases already have these tables.
  *
- * `down` drops the tables. On a database whose tables predate this migration
- * that deletes their data too, so only roll back on purpose.
+ * `down` is intentionally an irreversible no-op: because `up` adopts pre-existing
+ * tables using `IF NOT EXISTS`, dropping those tables on rollback would destroy
+ * legacy production data that this migration did not create.
+ *
+ * Fresh-install rollback policy: do not roll back past this baseline with
+ * `migrate:down`; to tear down a fresh dev/test database completely, drop and
+ * recreate the database explicitly.
  */
 export async function up(pgm: MigrationBuilder): Promise<void> {
   pgm.sql(`
@@ -98,13 +103,10 @@ export async function up(pgm: MigrationBuilder): Promise<void> {
   `);
 }
 
-export async function down(pgm: MigrationBuilder): Promise<void> {
-  pgm.sql(`
-    DROP TABLE IF EXISTS password_reset_tokens;
-    DROP TABLE IF EXISTS app_settings;
-    DROP TABLE IF EXISTS hospital_tenants;
-    DROP TABLE IF EXISTS master_admin_users;
-    DROP TABLE IF EXISTS tenant_admin_master_login;
-    DROP TABLE IF EXISTS tenants;
-  `);
+/**
+ * Intentional no-op: this adoption baseline is irreversible so rolling back
+ * never drops pre-existing master or tenant registry data.
+ */
+export async function down(_pgm: MigrationBuilder): Promise<void> {
+  // Irreversible adoption baseline.
 }

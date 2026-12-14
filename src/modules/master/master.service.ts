@@ -620,7 +620,11 @@ export class MasterService {
     const client = await pool.connect();
     try {
       await client.query(
-        'UPDATE master_admin_users SET password_hash = $1 WHERE id = $2',
+        `UPDATE master_admin_users
+            SET password_hash = $1,
+                token_version = COALESCE(token_version, 0) + 1,
+                updated_at = current_timestamp
+          WHERE id = $2`,
         [passwordHash, id],
       );
     } finally {
@@ -715,25 +719,27 @@ export class MasterService {
   }
 
   async resetPasswordWithToken(token: string, newPasswordPlain: string) {
+    const { hash } = await import('argon2');
+    const passwordHash = await hash(newPasswordPlain);
     const client = await pool.connect();
     try {
       const { rows } = await client.query(
-        'SELECT id FROM master_admin_users WHERE reset_token = $1 AND reset_token_expires_at > NOW() AND status = $2',
-        [token, 'ACTIVE'],
+        `UPDATE master_admin_users
+            SET password_hash = $1,
+                token_version = COALESCE(token_version, 0) + 1,
+                reset_token = NULL,
+                reset_token_expires_at = NULL,
+                updated_at = current_timestamp
+          WHERE reset_token = $2
+            AND reset_token_expires_at > NOW()
+            AND status = $3
+          RETURNING id`,
+        [passwordHash, token, 'ACTIVE'],
       );
 
       if (rows.length === 0) {
         throw new Error('Invalid or expired token');
       }
-
-      const userId = rows[0].id;
-      const { hash } = await import('argon2');
-      const passwordHash = await hash(newPasswordPlain);
-
-      await client.query(
-        'UPDATE master_admin_users SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL WHERE id = $2',
-        [passwordHash, userId],
-      );
 
       return true;
     } finally {

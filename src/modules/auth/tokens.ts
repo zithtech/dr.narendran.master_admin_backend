@@ -136,12 +136,16 @@ export function verifyAccessToken(
       : undefined;
   const audience = typeof payload.aud === 'string' ? payload.aud : undefined;
 
+  if (typeof payload.tv !== 'number' || !Number.isInteger(payload.tv) || payload.tv < 0) {
+    throw new UnauthorizedError('Invalid authentication token.');
+  }
+
   return {
     sub: (decoded as jwt.JwtPayload).sub!,
     email: typeof payload.email === 'string' ? payload.email : '',
     // No default role: a token without one grants nothing.
     role: typeof payload.role === 'string' ? payload.role : '',
-    tokenVersion: typeof payload.tv === 'number' ? payload.tv : 0,
+    tokenVersion: payload.tv,
     ...(audience ? { audience } : {}),
     ...(source ? { source } : {}),
     ...(type === 'tenant' && audience ? { tenantCode: audience.slice(TOKEN_TYPES.tenant.audience.length + 1) } : {}),

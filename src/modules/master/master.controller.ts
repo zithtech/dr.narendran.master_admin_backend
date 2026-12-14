@@ -41,7 +41,7 @@ export const MasterController = {
       try {
         let source: MasterAccountSource = 'master_admin_users';
         let { rows } = await client.query(
-          `SELECT id, name, email, role, status, password_hash
+          `SELECT id, name, email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
            FROM master_admin_users 
            WHERE LOWER(email) = LOWER($1) OR LOWER(name) = LOWER($1)
            LIMIT 1`,
@@ -52,7 +52,7 @@ export const MasterController = {
         if (rows.length === 0) {
           try {
             const fallbackRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash
+              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
                FROM user_accounts
                WHERE (LOWER(username) = LOWER($1) OR LOWER(username) = LOWER(REGEXP_REPLACE($1, '\\s+', '', 'g')))
                  AND LOWER(role) IN ('admin', 'super_admin', 'doctor')
@@ -72,7 +72,7 @@ export const MasterController = {
         if (rows.length === 0) {
           try {
             const adminUsersRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash
+              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
                FROM admin_users
                WHERE LOWER(username) = LOWER($1)
                LIMIT 1`,
@@ -119,7 +119,7 @@ export const MasterController = {
           sub: String(user.id),
           email: user.email || 'master@drnarendran.com',
           role: role as any,
-          tokenVersion: 0,
+          tokenVersion: Number(user.token_version ?? 0),
           source,
         });
 
