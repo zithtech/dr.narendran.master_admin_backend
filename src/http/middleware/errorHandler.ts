@@ -1,9 +1,10 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
-import { env } from '../../config/env.js';
 import { ErrorCode, isAppError, NotFoundError } from '../errors.js';
 
 interface ErrorBody {
   error: string;
+  /** Same text as `error`: several client screens read only `message`. */
+  message: string;
   code: string;
   requestId?: string;
   details?: unknown;
@@ -60,19 +61,23 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
 
   const requestId = (req as any).id || (req.headers && req.headers['x-request-id']) || undefined;
 
+  /* Ties a log line to the request id the client was given. Path only: the
+     query string can carry tokens and patient data. */
+  const where = `${req.method} ${(req.originalUrl ?? req.path ?? '').split('?')[0]} [${requestId ?? '-'}]`;
+
   if (isAppError(error)) {
     const message = error.expose
       ? error.message
       : 'The server had a problem. Please try again shortly.';
 
-    const body: ErrorBody = { error: message, code: error.code };
+    const body: ErrorBody = { error: message, message, code: error.code };
     if (requestId !== undefined) body.requestId = requestId;
     if (error.details !== undefined) body.details = error.details;
 
     if (error.statusCode >= 500) {
-      console.error('Request failed:', error);
+      console.error(`Request failed ${where}:`, error);
     } else {
-      console.warn(`Request rejected [${error.statusCode}]:`, error);
+      console.warn(`Request rejected [${error.statusCode}] ${where}:`, error);
     }
 
     res.status(error.statusCode).json(body);
@@ -83,30 +88,31 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
   if (clientError !== null) {
     const body: ErrorBody = {
       error: clientError.message,
+      message: clientError.message,
       code: ErrorCode.VALIDATION,
     };
     if (requestId !== undefined) body.requestId = requestId;
 
     console.warn(
-      `Request rejected by middleware [${clientError.statusCode}]:`,
+      `Request rejected by middleware [${clientError.statusCode}] ${where}:`,
       error,
     );
     res.status(clientError.statusCode).json(body);
     return;
   }
 
-  console.error('Unhandled error:', error);
+  console.error(`Unhandled error ${where}:`, error);
 
   const body: ErrorBody = {
     error: 'The server had a problem. Please try again shortly.',
+    message: 'The server had a problem. Please try again shortly.',
     code: 'INTERNAL_ERROR',
   };
   if (requestId !== undefined) body.requestId = requestId;
 
-  if (!env.IS_PRODUCTION && error instanceof Error) {
-    body.details = { message: error.message, stack: error.stack };
-  }
-
+  /* The real message and stack are in the log above, under the same request
+     id. They are never sent, in any environment: NODE_ENV defaults to
+     'development', so a server missing that variable would leak them. */
   res.status(500).json(body);
 };
 
