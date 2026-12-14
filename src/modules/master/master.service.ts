@@ -79,7 +79,7 @@ export class MasterService {
     } catch (error: any) {
       try {
         await client.query('ROLLBACK');
-      } catch (_rb) {}
+      } catch (_rb) { }
 
       if (error.code === '23505') {
         if (error.constraint === 'tenants_database_name_key' || error.detail?.includes('database_name')) {
@@ -122,7 +122,7 @@ export class MasterService {
         dir: 'migrations-tenant',
         direction: 'up',
         migrationsTable: 'pgmigrations',
-        log: () => {},
+        log: () => { },
       });
 
       console.log(

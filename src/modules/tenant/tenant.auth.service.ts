@@ -170,7 +170,7 @@ export class TenantAuthService {
           const fullName = u.name || [u.first_name, u.last_name].filter(Boolean).join(' ') || undefined;
           matchedUser = { id: u.id, email: u.username, name: fullName, table: 'admin_users' };
         }
-      } catch (_e) {}
+      } catch (_e) { }
 
       // 2. user_accounts
       if (!matchedUser) {
@@ -184,7 +184,7 @@ export class TenantAuthService {
             const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || undefined;
             matchedUser = { id: u.id, email: u.username, name: fullName, table: 'user_accounts' };
           }
-        } catch (_e) {}
+        } catch (_e) { }
       }
 
       // 3. master_admin_users
@@ -198,7 +198,7 @@ export class TenantAuthService {
             const u = rows[0];
             matchedUser = { id: u.id, email: u.email, name: u.name, table: 'master_admin_users' };
           }
-        } catch (_e) {}
+        } catch (_e) { }
       }
 
       if (matchedUser) {
@@ -237,7 +237,7 @@ export class TenantAuthService {
           if (branding?.logoUrl && branding.logoUrl.trim()) {
             logoUrl = branding.logoUrl.trim();
           }
-        } catch (_err) {}
+        } catch (_err) { }
 
         try {
           const nodemailer = await import('nodemailer');
