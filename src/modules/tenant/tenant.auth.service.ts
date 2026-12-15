@@ -2,6 +2,7 @@
 // @ts-nocheck
 import crypto from 'crypto';
 import { hash, verify } from 'argon2';
+import { BadRequestError, UnauthorizedError } from '../../http/errors.js';
 import { pool } from '../../db/pool.js';
 import { getTenantPool } from '../../db/tenant-pool.js';
 import { env } from '../../config/env.js';
@@ -87,17 +88,17 @@ export class TenantAuthService {
       );
 
       if (rows.length === 0) {
-        throw new Error('Invalid credentials');
+        throw new UnauthorizedError('Invalid credentials');
       }
 
       const user = rows[0];
       if (user.status !== 'ACTIVE') {
-        throw new Error('Account is inactive');
+        throw new UnauthorizedError('Account is inactive');
       }
 
       const isValid = await verifyPasswordSafe(user.password_hash, passwordPlain);
       if (!isValid) {
-        throw new Error('Invalid credentials');
+        throw new UnauthorizedError('Invalid credentials');
       }
 
       return {
@@ -137,10 +138,10 @@ export class TenantAuthService {
     const user = rows[0];
     // Same message whether the account is missing or the password is wrong.
     if (!user || !(await verifyPasswordSafe(user.password_hash, passwordPlain))) {
-      throw new Error('Invalid credentials');
+      throw new UnauthorizedError('Invalid credentials');
     }
     if (user.status && String(user.status).toUpperCase() !== 'ACTIVE') {
-      throw new Error('Account is inactive');
+      throw new UnauthorizedError('Account is inactive');
     }
     return {
       id: user.id,
@@ -329,12 +330,12 @@ export class TenantAuthService {
   async resetPasswordWithToken(token: string, newPasswordPlain: string): Promise<boolean> {
     const cleanToken = (token || '').trim();
     if (!cleanToken) {
-      throw new Error('Reset token is required.');
+      throw new BadRequestError('Reset token is required.');
     }
 
     const strength = validatePasswordStrength(newPasswordPlain);
     if (!strength.isValid) {
-      throw new Error(strength.errors.join(' '));
+      throw new BadRequestError(strength.errors.join(' '));
     }
 
     // Hash before taking the transaction: argon2 is deliberately slow.
@@ -362,14 +363,14 @@ export class TenantAuthService {
         ? RESET_PASSWORD_UPDATE[claimed.account_table as ResettableAccountTable]
         : undefined;
       if (!claimed || !claimed.user_id || !updateSql) {
-        throw new Error(invalid);
+        throw new BadRequestError(invalid);
       }
 
       // Change the password of the one account the token was issued for,
       // never every account in every table that shares the email.
       const res = await client.query(updateSql, [passwordHash, claimed.user_id]);
       if (!res.rowCount) {
-        throw new Error(invalid);
+        throw new BadRequestError(invalid);
       }
 
       // Any other outstanding links for this address stop working too.

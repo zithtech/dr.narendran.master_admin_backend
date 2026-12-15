@@ -105,7 +105,7 @@ export async function sendTenantWelcomeEmail(
     );
     return {
       success: false,
-      error: error?.message || 'Failed to send email',
+      error: 'Failed to send email',
     };
   }
 }

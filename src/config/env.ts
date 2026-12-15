@@ -35,10 +35,12 @@ const appUrl = z
 
 const DEV_APP_URL = 'http://localhost:5173';
 
-const envSchema = z.object({
-  NODE_ENV: z
-    .enum(['development', 'test', 'production'])
-    .default('development'),
+const baseSchema = z.object({
+  /* No default: 'development' switches off rate limiting and accepts a fixed
+     OTP code, so a server that forgot to set this must not start. */
+  NODE_ENV: z.enum(['development', 'test', 'production'], {
+    error: 'must be set to development, test or production',
+  }),
 
   PORT: z.coerce.number().int().positive().max(65_535).default(5001),
 
@@ -73,28 +75,56 @@ const envSchema = z.object({
    * Portal at ..."). Defaults to APP_URL; set it when hospitals sign in elsewhere.
    */
   PORTAL_URL: appUrl.optional(),
-  TRUST_PROXY_HOPS: z.coerce.number().int().nonnegative().default(0),
+  /* Our servers sit behind one proxy (Traefik). With 0, every user would share
+     the proxy's IP address and one rate limit. */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(1),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(1000),
   SKIP_RATE_LIMIT: booleanFromEnv.default(false),
 
   SYSTEM_EMAIL: cleanString('system@example.com'),
-  SYSTEM_APP_PASSWORD: cleanString('change_me'),
+  SYSTEM_APP_PASSWORD: cleanString(''),
   SYSTEM_HOST: cleanString('smtp.example.com'),
   SYSTEM_PORT: z.coerce.number().int().positive().default(465),
   SYSTEM_SECURE: booleanFromEnv.default(true),
 });
 
-const parsed = envSchema
-  .superRefine((v, ctx) => {
-    if (v.NODE_ENV === 'production' && !v.APP_URL) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['APP_URL'],
-        message: 'APP_URL is required in production (used to build reset and welcome email links)',
-      });
-    }
-  })
-  .parse(process.env);
+/** Values published in this repository, so never safe on a real server. */
+const PLACEHOLDER = /change_me|replace-me|example\.com/i;
+
+/** Must be set to a real value when NODE_ENV=production. */
+const REQUIRED_IN_PRODUCTION = [
+  'JWT_SECRET',
+  'SYSTEM_EMAIL',
+  'SYSTEM_APP_PASSWORD',
+  'SYSTEM_HOST',
+] as const;
+
+/** Reports every setting that is fine on a laptop but not on a real server. */
+function checkProduction(
+  values: z.infer<typeof baseSchema>,
+  ctx: z.core.$RefinementCtx<z.infer<typeof baseSchema>>,
+): void {
+  if (values.NODE_ENV !== 'production') return;
+  const report = (key: string, message: string) => {
+    ctx.addIssue({ code: 'custom', path: [key], message });
+  };
+
+  for (const key of REQUIRED_IN_PRODUCTION) {
+    const value = values[key].trim();
+    if (value === '') report(key, 'is required in production');
+    else if (PLACEHOLDER.test(value)) report(key, 'still has the example value');
+  }
+  if (values.TRUST_PROXY_HOPS < 1) {
+    report('TRUST_PROXY_HOPS', 'must be at least 1 in production (the number of proxies in front of the app)');
+  }
+  if (!values.APP_URL) {
+    report('APP_URL', 'is required in production (used to build reset and welcome email links)');
+  }
+}
+
+const envSchema = baseSchema.superRefine(checkProduction);
+
+const parsed = envSchema.parse(process.env);
 
 const appUrlValue = parsed.APP_URL ?? DEV_APP_URL;
 
