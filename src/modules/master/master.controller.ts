@@ -6,6 +6,7 @@ import { TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE } from '../../db/tenant-db-
 import { ConflictError } from '../../http/errors.js';
 import { toAppError } from '../../http/toAppError.js';
 import { pool } from '../../db/pool.js';
+import { withTokenVersionColumn } from '../../db/tokenVersionColumn.js';
 import { masterService } from './master.service.js';
 import { env } from '../../config/env.js';
 import {
@@ -42,12 +43,14 @@ export const MasterController = {
       const client = await pool.connect();
       try {
         let source: MasterAccountSource = 'master_admin_users';
-        let { rows } = await client.query(
-          `SELECT id, name, email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
-           FROM master_admin_users 
-           WHERE LOWER(email) = LOWER($1) OR LOWER(name) = LOWER($1)
-           LIMIT 1`,
-          [email],
+        let { rows } = await withTokenVersionColumn(client, () =>
+          client.query(
+            `SELECT id, name, email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
+             FROM master_admin_users 
+             WHERE LOWER(email) = LOWER($1) OR LOWER(name) = LOWER($1)
+             LIMIT 1`,
+            [email],
+          ),
         );
 
         // Fallback: check user_accounts if available
