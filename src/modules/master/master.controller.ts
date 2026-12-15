@@ -56,13 +56,17 @@ export const MasterController = {
         // Fallback: check user_accounts if available
         if (rows.length === 0) {
           try {
-            const fallbackRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
-               FROM user_accounts
-               WHERE (LOWER(username) = LOWER($1) OR LOWER(username) = LOWER(REGEXP_REPLACE($1, '\\s+', '', 'g')))
-                 AND LOWER(role) IN ('admin', 'super_admin', 'doctor')
-               LIMIT 1`,
-              [email],
+            // A missing token_version column is repaired and the query retried,
+            // so a valid account is not reported as "Invalid credentials".
+            const fallbackRes = await withTokenVersionColumn(client, () =>
+              client.query(
+                `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
+                 FROM user_accounts
+                 WHERE (LOWER(username) = LOWER($1) OR LOWER(username) = LOWER(REGEXP_REPLACE($1, '\\s+', '', 'g')))
+                   AND LOWER(role) IN ('admin', 'super_admin', 'doctor')
+                 LIMIT 1`,
+                [email],
+              ),
             );
             if (fallbackRes.rows.length > 0) {
               rows = fallbackRes.rows;
@@ -76,12 +80,14 @@ export const MasterController = {
         // Fallback: check admin_users if available
         if (rows.length === 0) {
           try {
-            const adminUsersRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
-               FROM admin_users
-               WHERE LOWER(username) = LOWER($1)
-               LIMIT 1`,
-              [email],
+            const adminUsersRes = await withTokenVersionColumn(client, () =>
+              client.query(
+                `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
+                 FROM admin_users
+                 WHERE LOWER(username) = LOWER($1)
+                 LIMIT 1`,
+                [email],
+              ),
             );
             if (adminUsersRes.rows.length > 0) {
               rows = adminUsersRes.rows;

@@ -15,7 +15,7 @@ function isMissingTokenVersionError(err: unknown): boolean {
 
 /**
  * Self-heals databases where migration 1000000000001_add_token_version_to_master_accounts
- * has not been applied yet. Deduplicates concurrent ALTER calls in-process.
+ * has not been applied yet. Concurrent callers share one in-flight ALTER.
  */
 export async function ensureMasterTokenVersionColumns(db: Queryable | Pool): Promise<void> {
   if (!ensurePromise) {
@@ -38,9 +38,11 @@ export async function ensureMasterTokenVersionColumns(db: Queryable | Pool): Pro
             END IF;
           END $$;
         `);
-      } catch (err) {
+      } finally {
+        // Deduplicate only while in flight: a later 42703 (e.g. a fallback
+        // table restored without the column) must run the repair again,
+        // not reuse a finished result. The DDL is idempotent.
         ensurePromise = null;
-        throw err;
       }
     })();
   }
