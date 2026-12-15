@@ -2,12 +2,17 @@
 // @ts-nocheck
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE } from '../../db/tenant-db-name.js';
 import { ConflictError } from '../../http/errors.js';
 import { toAppError } from '../../http/toAppError.js';
 import { pool } from '../../db/pool.js';
-import { masterService, ensureMasterTables } from './master.service.js';
+import { masterService } from './master.service.js';
 import { env } from '../../config/env.js';
-import { signAccessToken } from '../auth/tokens.js';
+import {
+  normalizeMasterRole,
+  signAccessToken,
+  type MasterAccountSource,
+} from '../auth/tokens.js';
 
 const loginSchema = z.object({
   email: z.string().min(1, 'Email or username is required').trim(),
@@ -16,7 +21,11 @@ const loginSchema = z.object({
 
 const createTenantSchema = z.object({
   tenantName: z.string().min(2),
-  databaseName: z.string().min(2),
+  // Same rule the service enforces; lowercased first, as before.
+  databaseName: z
+    .string()
+    .transform((s) => s.trim().toLowerCase())
+    .pipe(z.string().regex(TENANT_DB_NAME_PATTERN, TENANT_DB_NAME_RULE)),
   status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
 });
 
@@ -32,10 +41,9 @@ export const MasterController = {
 
       const client = await pool.connect();
       try {
-        await ensureMasterTables(client);
-
+        let source: MasterAccountSource = 'master_admin_users';
         let { rows } = await client.query(
-          `SELECT id, name, email, role, status, password_hash
+          `SELECT id, name, email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
            FROM master_admin_users 
            WHERE LOWER(email) = LOWER($1) OR LOWER(name) = LOWER($1)
            LIMIT 1`,
@@ -46,7 +54,7 @@ export const MasterController = {
         if (rows.length === 0) {
           try {
             const fallbackRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash
+              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
                FROM user_accounts
                WHERE (LOWER(username) = LOWER($1) OR LOWER(username) = LOWER(REGEXP_REPLACE($1, '\\s+', '', 'g')))
                  AND LOWER(role) IN ('admin', 'super_admin', 'doctor')
@@ -55,6 +63,7 @@ export const MasterController = {
             );
             if (fallbackRes.rows.length > 0) {
               rows = fallbackRes.rows;
+              source = 'user_accounts';
             }
           } catch (_e) {
             // silent if table does not exist
@@ -65,7 +74,7 @@ export const MasterController = {
         if (rows.length === 0) {
           try {
             const adminUsersRes = await client.query(
-              `SELECT id, username as name, username as email, role, status, password_hash
+              `SELECT id, username as name, username as email, role, status, password_hash, COALESCE(token_version, 0) AS token_version
                FROM admin_users
                WHERE LOWER(username) = LOWER($1)
                LIMIT 1`,
@@ -73,6 +82,7 @@ export const MasterController = {
             );
             if (adminUsersRes.rows.length > 0) {
               rows = adminUsersRes.rows;
+              source = 'admin_users';
             }
           } catch (_e) {
             // silent
@@ -96,9 +106,9 @@ export const MasterController = {
           const { verify } = await import('argon2');
           isValid = await verify(user.password_hash, password);
         } catch {
-          if (user.password_hash === password) {
-            isValid = true;
-          }
+          // argon2 only. A stored value that is not a valid argon2 hash
+          // (plaintext, corrupt) is a failed login, never compared as text.
+          console.warn(`[auth] master login: unreadable password hash for ${source} id=${user.id}`);
         }
 
         if (!isValid) {
@@ -106,13 +116,13 @@ export const MasterController = {
           return;
         }
 
-        const rawRole = (user.role || '').toLowerCase();
-        const role = rawRole === 'super_admin' || rawRole === 'admin' ? 'admin' : rawRole;
-        const token = signAccessToken({
+        const role = normalizeMasterRole(user.role);
+        const token = signAccessToken('master', {
           sub: String(user.id),
           email: user.email || 'master@drnarendran.com',
           role: role as any,
-          tokenVersion: 0,
+          tokenVersion: Number(user.token_version ?? 0),
+          source,
         });
 
         res.json({ token, role: user.role, name: user.name, email: user.email });
@@ -151,7 +161,6 @@ export const MasterController = {
   async listTenants(req: Request, res: Response) {
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(
         'SELECT id, tenant_code, tenant_name, database_name, status, created_at FROM tenants ORDER BY created_at DESC',
       );
@@ -167,7 +176,6 @@ export const MasterController = {
     const { id } = req.params;
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(
         'SELECT id, tenant_code, tenant_name, database_name, status, created_at FROM tenants WHERE id = $1',
         [id],

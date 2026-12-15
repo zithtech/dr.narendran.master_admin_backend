@@ -22,6 +22,19 @@ const cleanString = (def: string) =>
     .default(def)
     .transform(s => s.replace(/^["']|["']$/g, '').trim());
 
+/** An absolute http(s) URL with no trailing slash, e.g. https://admin.example.com */
+const appUrl = z
+  .string()
+  .transform(s => s.replace(/^["']|["']$/g, '').trim().replace(/\/+$/, ''))
+  .pipe(
+    z
+      .string()
+      .url('must be an absolute URL such as https://admin.example.com')
+      .refine(s => /^https?:\/\//i.test(s), 'must start with http:// or https://'),
+  );
+
+const DEV_APP_URL = 'http://localhost:5173';
+
 const baseSchema = z.object({
   /* No default: 'development' switches off rate limiting and accepts a fixed
      OTP code, so a server that forgot to set this must not start. */
@@ -48,6 +61,20 @@ const baseSchema = z.object({
     .default('info'),
 
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:5174,http://localhost:3000'),
+
+  /**
+   * Public URL of the hospital admin app (dr.narendran.admin). Links in emails,
+   * such as password reset links, are built only from this, never from the
+   * request's Origin or Referer, which the caller controls. Required in production.
+   */
+  APP_URL: appUrl.optional(),
+  /** Public URL of the master dashboard (dr.master.admin). Defaults to APP_URL. */
+  MASTER_APP_URL: appUrl.optional(),
+  /**
+   * Login portal linked from tenant welcome emails ("Log in to the Admin
+   * Portal at ..."). Defaults to APP_URL; set it when hospitals sign in elsewhere.
+   */
+  PORTAL_URL: appUrl.optional(),
   /* Our servers sit behind one proxy (Traefik). With 0, every user would share
      the proxy's IP address and one rate limit. */
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(1),
@@ -90,14 +117,22 @@ function checkProduction(
   if (values.TRUST_PROXY_HOPS < 1) {
     report('TRUST_PROXY_HOPS', 'must be at least 1 in production (the number of proxies in front of the app)');
   }
+  if (!values.APP_URL) {
+    report('APP_URL', 'is required in production (used to build reset and welcome email links)');
+  }
 }
 
 const envSchema = baseSchema.superRefine(checkProduction);
 
 const parsed = envSchema.parse(process.env);
 
+const appUrlValue = parsed.APP_URL ?? DEV_APP_URL;
+
 export const env = {
   ...parsed,
+  APP_URL: appUrlValue,
+  MASTER_APP_URL: parsed.MASTER_APP_URL ?? appUrlValue,
+  PORTAL_URL: parsed.PORTAL_URL ?? appUrlValue,
   DATABASE_URL_ACTIVE: parsed.DATABASE_URL,
   IS_PRODUCTION: parsed.NODE_ENV === 'production',
   IS_DEVELOPMENT: parsed.NODE_ENV === 'development',

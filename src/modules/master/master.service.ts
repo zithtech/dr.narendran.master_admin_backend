@@ -4,6 +4,11 @@ import { pool } from '../../db/pool.js';
 import { getTenantPool } from '../../db/tenant-pool.js';
 import { env } from '../../config/env.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../http/errors.js';
+import {
+  normalizeNewTenantDbName,
+  quoteDbName,
+  tenantConnectionString as buildTenantConnectionString,
+} from '../../db/tenant-db-name.js';
 import pg from 'pg';
 import * as pgMigrate from 'node-pg-migrate';
 import crypto from 'crypto';
@@ -11,76 +16,6 @@ import {
   generatePasswordResetEmailHtml,
   generatePasswordResetEmailText,
 } from '../../templates/passwordResetEmail.js';
-
-let masterTablesEnsured = false;
-
-export async function ensureMasterTables(client?: any): Promise<void> {
-  if (masterTablesEnsured) return;
-  const dbClient = client || (await pool.connect());
-  const shouldRelease = !client;
-  try {
-    await dbClient.query(`
-      CREATE TABLE IF NOT EXISTS tenants (
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        tenant_code varchar(50) NOT NULL UNIQUE,
-        tenant_name varchar(255) NOT NULL,
-        database_name varchar(255) NOT NULL UNIQUE,
-        status varchar(50) NOT NULL DEFAULT 'ACTIVE',
-        created_at timestamp with time zone NOT NULL DEFAULT current_timestamp,
-        updated_at timestamp with time zone NOT NULL DEFAULT current_timestamp
-      );
-
-      CREATE TABLE IF NOT EXISTS tenant_admin_master_login (
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        tenant_id uuid REFERENCES tenants(id) ON DELETE CASCADE,
-        name varchar(255) DEFAULT 'Admin',
-        username varchar(255) NOT NULL UNIQUE,
-        password_hash text NOT NULL,
-        phone varchar(50),
-        role varchar(50) NOT NULL DEFAULT 'SUPER_ADMIN',
-        status varchar(50) NOT NULL DEFAULT 'ACTIVE',
-        created_at timestamp with time zone NOT NULL DEFAULT current_timestamp,
-        updated_at timestamp with time zone NOT NULL DEFAULT current_timestamp
-      );
-
-      ALTER TABLE tenant_admin_master_login ADD COLUMN IF NOT EXISTS name varchar(255) DEFAULT 'Admin';
-
-      CREATE TABLE IF NOT EXISTS master_admin_users (
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        name varchar(255) NOT NULL,
-        email varchar(255) NOT NULL UNIQUE,
-        password_hash text NOT NULL,
-        role varchar(50) NOT NULL DEFAULT 'Super Admin',
-        status varchar(50) NOT NULL DEFAULT 'ACTIVE',
-        reset_token varchar(255),
-        reset_token_expires_at timestamp with time zone,
-        created_at timestamp with time zone NOT NULL DEFAULT current_timestamp,
-        updated_at timestamp with time zone NOT NULL DEFAULT current_timestamp
-      );
-    `);
-
-    // Check if master_admin_users has any users; if not, seed default admin
-    const countRes = await dbClient.query('SELECT COUNT(*) as count FROM master_admin_users');
-    if (parseInt(countRes.rows[0]?.count || '0', 10) === 0) {
-      const { hash } = await import('argon2');
-      const pwdHash = await hash('admin');
-      await dbClient.query(`
-        INSERT INTO master_admin_users (name, email, password_hash, role, status)
-        VALUES 
-          ('Master Admin', 'master@drnarendran.com', $1, 'Super Admin', 'ACTIVE'),
-          ('Admin', 'admin', $1, 'Super Admin', 'ACTIVE')
-        ON CONFLICT DO NOTHING
-      `, [pwdHash]);
-    }
-    masterTablesEnsured = true;
-  } catch (err) {
-    console.error('Error auto-creating master tables:', err);
-  } finally {
-    if (shouldRelease) {
-      dbClient.release();
-    }
-  }
-}
 
 export class MasterService {
   /**
@@ -91,7 +26,8 @@ export class MasterService {
     databaseName: string,
     status: 'ACTIVE' | 'INACTIVE',
   ) {
-    const cleanDbName = databaseName.trim().toLowerCase();
+    // Lowercased, then checked against TENANT_DB_NAME_PATTERN (400 if invalid).
+    const cleanDbName = normalizeNewTenantDbName(databaseName);
     const cleanTenantName = tenantName.trim();
 
     const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase(); // e.g., 'A1B2C3'
@@ -105,8 +41,6 @@ export class MasterService {
     let tenantId: string;
 
     try {
-      await ensureMasterTables(client);
-
       // 1. Check if database name already exists in tenants table
       const existingTenant = await client.query(
         'SELECT id, tenant_name, database_name FROM tenants WHERE LOWER(database_name) = LOWER($1)',
@@ -141,11 +75,11 @@ export class MasterService {
       await client.query('COMMIT');
 
       console.log(`Creating PostgreSQL database: ${cleanDbName}`);
-      await client.query(`CREATE DATABASE "${cleanDbName}"`);
+      await client.query(`CREATE DATABASE ${quoteDbName(cleanDbName)}`);
     } catch (error: any) {
       try {
         await client.query('ROLLBACK');
-      } catch (_rb) {}
+      } catch (_rb) { }
 
       if (error.code === '23505') {
         if (error.constraint === 'tenants_database_name_key' || error.detail?.includes('database_name')) {
@@ -166,9 +100,7 @@ export class MasterService {
 
     console.log(`Running tenant schema migrations for ${cleanDbName}`);
 
-    const masterUrl = new URL(env.DATABASE_URL_ACTIVE);
-    masterUrl.pathname = `/${cleanDbName}`;
-    const tenantConnectionString = masterUrl.toString();
+    const tenantConnectionString = buildTenantConnectionString(cleanDbName);
 
     const tenantClient = new pg.Client({
       connectionString: tenantConnectionString,
@@ -190,7 +122,7 @@ export class MasterService {
         dir: 'migrations-tenant',
         direction: 'up',
         migrationsTable: 'pgmigrations',
-        log: () => {},
+        log: () => { },
       });
 
       console.log(
@@ -214,7 +146,7 @@ export class MasterService {
                WHERE pg_stat_activity.datname = $1 AND pid <> pg_backend_pid()`,
               [cleanDbName],
             );
-            await cleanupClient.query(`DROP DATABASE IF EXISTS "${cleanDbName}"`);
+            await cleanupClient.query(`DROP DATABASE IF EXISTS ${quoteDbName(cleanDbName)}`);
             console.log(`Cleaned up failed tenant database ${cleanDbName}`);
           } finally {
             cleanupClient.release();
@@ -285,6 +217,9 @@ export class MasterService {
       }
       databaseName = rows[0].database_name;
       tenantName = rows[0].tenant_name;
+      // Check the stored name before anything is deleted, so a bad name cannot
+      // leave the registry row gone and the database still there.
+      const quotedDbName = quoteDbName(databaseName);
 
       console.log(
         `Starting hard delete of tenant ${tenantName} (ID: ${tenantId}, DB: ${databaseName})`,
@@ -302,7 +237,7 @@ export class MasterService {
         [databaseName],
       );
 
-      await client.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+      await client.query(`DROP DATABASE IF EXISTS ${quotedDbName}`);
 
       console.log(`Tenant ${tenantName} deleted successfully`);
       return { success: true };
@@ -317,7 +252,6 @@ export class MasterService {
   async listTenantAdmins() {
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(`
         SELECT t.id as tenant_id, t.tenant_code, t.tenant_name, t.database_name,
                a.id as admin_id, a.name as admin_name, a.username, a.status as admin_status, a.phone, a.role as admin_role
@@ -608,7 +542,6 @@ export class MasterService {
   async listMasterAdminUsers() {
     const client = await pool.connect();
     try {
-      await ensureMasterTables(client);
       const { rows } = await client.query(
         'SELECT id, name, email, role, status, created_at FROM master_admin_users ORDER BY created_at DESC',
       );
@@ -687,7 +620,11 @@ export class MasterService {
     const client = await pool.connect();
     try {
       await client.query(
-        'UPDATE master_admin_users SET password_hash = $1 WHERE id = $2',
+        `UPDATE master_admin_users
+            SET password_hash = $1,
+                token_version = COALESCE(token_version, 0) + 1,
+                updated_at = current_timestamp
+          WHERE id = $2`,
         [passwordHash, id],
       );
     } finally {
@@ -740,7 +677,7 @@ export class MasterService {
         },
       });
 
-      const resetUrl = `http://localhost:5173/master/reset-password?token=${token}`;
+      const resetUrl = `${env.MASTER_APP_URL}/master/reset-password?token=${token}`;
 
       const emailHtml = generatePasswordResetEmailHtml({
         name: user.name || user.email,
@@ -748,7 +685,7 @@ export class MasterService {
         expiresMinutes: 60,
         hospitalName: 'HMS Admin',
         hospitalSubtext: 'Healthcare Platform Administration',
-        logoUrl: `http://localhost:5173/assets/brand-logo.png`,
+        logoUrl: `${env.MASTER_APP_URL}/assets/brand-logo.png`,
       });
       const emailText = generatePasswordResetEmailText({
         name: user.name || user.email,
@@ -782,25 +719,27 @@ export class MasterService {
   }
 
   async resetPasswordWithToken(token: string, newPasswordPlain: string) {
+    const { hash } = await import('argon2');
+    const passwordHash = await hash(newPasswordPlain);
     const client = await pool.connect();
     try {
       const { rows } = await client.query(
-        'SELECT id FROM master_admin_users WHERE reset_token = $1 AND reset_token_expires_at > NOW() AND status = $2',
-        [token, 'ACTIVE'],
+        `UPDATE master_admin_users
+            SET password_hash = $1,
+                token_version = COALESCE(token_version, 0) + 1,
+                reset_token = NULL,
+                reset_token_expires_at = NULL,
+                updated_at = current_timestamp
+          WHERE reset_token = $2
+            AND reset_token_expires_at > NOW()
+            AND status = $3
+          RETURNING id`,
+        [passwordHash, token, 'ACTIVE'],
       );
 
       if (rows.length === 0) {
         throw new BadRequestError('Invalid or expired token');
       }
-
-      const userId = rows[0].id;
-      const { hash } = await import('argon2');
-      const passwordHash = await hash(newPasswordPlain);
-
-      await client.query(
-        'UPDATE master_admin_users SET password_hash = $1, reset_token = NULL, reset_token_expires_at = NULL WHERE id = $2',
-        [passwordHash, userId],
-      );
 
       return true;
     } finally {

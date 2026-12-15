@@ -68,7 +68,7 @@ export async function sendTenantWelcomeEmail(
     phone: tenant.phone,
     address: tenant.address,
     status: tenant.status || 'ACTIVE',
-    portalUrl: env.CORS_ORIGIN_LIST[0] || 'http://localhost:5173',
+    portalUrl: env.PORTAL_URL,
     supportEmail: env.SYSTEM_EMAIL,
   };
 

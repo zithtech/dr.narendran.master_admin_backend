@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { toAppError } from '../../http/toAppError.js';
 import { tenantAuthService } from './tenant.auth.service.js';
-import { signAccessToken } from '../auth/tokens.js';
+import { normalizeMasterRole, signAccessToken } from '../auth/tokens.js';
 import { settingsService } from '../settings/settings.service.js';
 
 const loginSchema = z.preprocess(
@@ -35,21 +35,16 @@ export const TenantAuthController = {
         password,
       );
 
-      const rawRole = (user.role || '').toLowerCase();
-      const role =
-        rawRole === 'super_admin' || rawRole === 'admin'
-          ? 'admin'
-          : rawRole === 'doctor'
-          ? 'doctor'
-          : rawRole === 'patient'
-          ? 'patient'
-          : 'admin';
+      // The stored role, normalised; an unknown role is no longer promoted to 'admin'.
+      const role = normalizeMasterRole(user.role);
 
-      const token = signAccessToken({
+      // Tenant token: its own issuer and key, scoped to this tenant.
+      const token = signAccessToken('tenant', {
         sub: String(user.id),
         email: user.username || 'admin@drnarendran.com',
         role,
         tokenVersion: 0,
+        tenantCode,
       });
 
       let settings: any = null;
@@ -90,19 +85,16 @@ export const TenantAuthController = {
 
       const user = await tenantAuthService.adminLogin(username.trim(), password);
 
-      const rawRole = (user.role || '').toLowerCase();
-      const role =
-        rawRole === 'super_admin' || rawRole === 'admin'
-          ? 'admin'
-          : rawRole === 'doctor'
-          ? 'doctor'
-          : 'admin';
+      // The stored role, normalised; an unknown role is no longer promoted to 'admin'.
+      const role = normalizeMasterRole(user.role);
 
-      const token = signAccessToken({
+      // admin_users token: its own issuer and key, not usable as a master or tenant token.
+      const token = signAccessToken('hospital_admin', {
         sub: String(user.id),
         email: user.username || 'admin@drnarendran.com',
         role,
         tokenVersion: 0,
+        source: 'admin_users',
       });
 
       let settings: any = null;
@@ -135,8 +127,8 @@ export const TenantAuthController = {
         return;
       }
 
-      const origin = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : undefined);
-      const result = await tenantAuthService.requestPasswordReset(email.trim(), origin as string | undefined);
+      // The reset link comes from APP_URL only: the Origin header is caller-controlled.
+      const result = await tenantAuthService.requestPasswordReset(email.trim());
       res.json(result);
     } catch (err) {
       throw toAppError(err, 'Failed to process forgot password request');
@@ -164,46 +156,22 @@ export const TenantAuthController = {
 
   async resetPassword(req: Request, res: Response) {
     try {
+      // Only a valid, single-use, expiring token from the reset email can change
+      // a password. An identifier (username, email, phone) is never enough.
       const token = req.body.token;
       const newPassword = req.body.password || req.body.newPassword;
-      const identifier = req.body.identifier || req.body.username || req.body.email || req.body.phone;
 
-      if (token && typeof token === 'string' && token.trim()) {
-        if (!newPassword || typeof newPassword !== 'string') {
-          res.status(400).json({ error: 'New password is required.' });
-          return;
-        }
-
-        await tenantAuthService.resetPasswordWithToken(token.trim(), newPassword);
-        res.json({ message: 'Password has been reset successfully.' });
+      if (!token || typeof token !== 'string' || !token.trim()) {
+        res.status(400).json({ error: 'Reset token is required. Use the link from the password reset email.' });
+        return;
+      }
+      if (!newPassword || typeof newPassword !== 'string') {
+        res.status(400).json({ error: 'New password is required.' });
         return;
       }
 
-      if (identifier && typeof identifier === 'string') {
-        if (!newPassword) {
-          res.json({
-            message: 'If an account exists with this email, you will receive a password reset link.',
-            identifier: identifier.trim(),
-          });
-          return;
-        }
-
-        if (typeof newPassword !== 'string' || newPassword.length < 6) {
-          res.status(400).json({ error: 'Password must be at least 6 characters long.' });
-          return;
-        }
-
-        const updated = await tenantAuthService.resetPassword(identifier.trim(), newPassword);
-        if (!updated) {
-          res.status(404).json({ error: 'Account not found for the provided identifier.' });
-          return;
-        }
-
-        res.json({ message: 'Password has been reset successfully.' });
-        return;
-      }
-
-      res.status(400).json({ error: 'Reset token and new password are required.' });
+      await tenantAuthService.resetPasswordWithToken(token.trim(), newPassword);
+      res.json({ message: 'Password has been reset successfully.' });
     } catch (err) {
       throw toAppError(err, 'Failed to reset password');
     }

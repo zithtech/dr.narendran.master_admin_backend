@@ -27,6 +27,7 @@
   "include": [
     "src/**/*.ts",
     "tests/**/*.ts",
+    "migrations/**/*.ts",
     "migrations-tenant/**/*.ts"
   ],
   "exclude": ["node_modules", "dist", "coverage"]

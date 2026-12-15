@@ -4,17 +4,14 @@ import { closePool, verifyDatabaseConnection } from './db/pool.js';
 import { closeAllTenantPools } from './db/tenant-pool.js';
 import { buildApp } from './http/app.js';
 import { createShutdownHandler } from './http/shutdown.js';
-import { ensureMasterTables } from './modules/master/master.service.js';
-import { ensureHospitalTenantsTable } from './modules/hospital_tenants/hospital_tenants.service.js';
 
 const SHUTDOWN_GRACE_MS = 15_000;
 
 const app = buildApp();
 
 void (async () => {
+  // Schema comes from migrations (npm run migrate:up), not from app startup.
   await verifyDatabaseConnection();
-  await ensureMasterTables();
-  await ensureHospitalTenantsTable();
 })();
 
 const server: Server = app.listen(env.PORT, () => {

@@ -1,11 +1,18 @@
 import { Router } from 'express';
+import { requireMasterAuth } from '../../http/middleware/requireMasterAuth.js';
+import { loginRateLimiter, passwordResetRateLimiter } from '../../http/middleware/rateLimit.js';
 import { MasterController } from './master.controller.js';
 
 export const masterRouter = Router();
 
-masterRouter.post('/login', MasterController.login);
-masterRouter.post('/forgot-password', MasterController.forgotPassword);
-masterRouter.post('/reset-password', MasterController.resetPassword);
+masterRouter.post('/login', loginRateLimiter, MasterController.login);
+masterRouter.post('/forgot-password', passwordResetRateLimiter, MasterController.forgotPassword);
+masterRouter.post('/reset-password', passwordResetRateLimiter, MasterController.resetPassword);
+
+// Everything below changes tenants (including DROP DATABASE) or master
+// accounts: platform admins only.
+masterRouter.use(requireMasterAuth);
+
 masterRouter.post('/tenants', MasterController.createTenant);
 masterRouter.get('/tenants', MasterController.listTenants);
 masterRouter.get('/tenants/:id', MasterController.getTenant);

@@ -5,7 +5,8 @@ export interface TenantWelcomeEmailOptions {
   phone?: string | null | undefined;
   address?: string | null | undefined;
   status?: string | undefined;
-  portalUrl?: string | undefined;
+  /** Login portal link (env.PORTAL_URL). Required: no localhost fallback. */
+  portalUrl: string;
   supportEmail?: string | undefined;
 }
 
@@ -30,7 +31,7 @@ export function generateTenantWelcomeEmailHtml(options: TenantWelcomeEmailOption
     phone,
     address,
     status = 'ACTIVE',
-    portalUrl = 'http://localhost:5173',
+    portalUrl,
     supportEmail = 'owner@zithtech.com',
   } = options;
 
@@ -203,7 +204,7 @@ export function generateTenantWelcomeEmailText(options: TenantWelcomeEmailOption
     phone,
     address,
     status = 'ACTIVE',
-    portalUrl = 'http://localhost:5173',
+    portalUrl,
     supportEmail = 'owner@zithtech.com',
   } = options;
 
