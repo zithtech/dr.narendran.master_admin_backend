@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 
 import { pool } from '../../db/pool.js';
+import { withTokenVersionColumn } from '../../db/tokenVersionColumn.js';
 import {
   normalizeMasterRole,
   verifyAccessToken,
@@ -53,11 +54,13 @@ export const requireMasterAuth: RequestHandler = async (req, _res, next) => {
     const lookup = ACCOUNT_LOOKUP[user.source ?? 'master_admin_users'];
     // A database error propagates as a 500: the request is refused (fail
     // closed) but the session is not ended over a transient outage.
-    const { rows } = await pool.query<{
-      status: string | null;
-      role: string | null;
-      token_version: number | string | null;
-    }>(lookup, [user.sub]);
+    const { rows } = await withTokenVersionColumn(pool, () =>
+      pool.query<{
+        status: string | null;
+        role: string | null;
+        token_version: number | string | null;
+      }>(lookup, [user.sub]),
+    );
     if (rows.length === 0) throw new UnauthorizedError('This account no longer exists.');
 
     const account = rows[0]!;

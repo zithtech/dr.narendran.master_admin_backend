@@ -2,6 +2,7 @@
 // @ts-nocheck
 import { pool } from '../../db/pool.js';
 import { getTenantPool } from '../../db/tenant-pool.js';
+import { withTokenVersionColumn } from '../../db/tokenVersionColumn.js';
 import { env } from '../../config/env.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../http/errors.js';
 import {
@@ -619,13 +620,15 @@ export class MasterService {
     const passwordHash = await hash(passwordPlain);
     const client = await pool.connect();
     try {
-      await client.query(
-        `UPDATE master_admin_users
-            SET password_hash = $1,
-                token_version = COALESCE(token_version, 0) + 1,
-                updated_at = current_timestamp
-          WHERE id = $2`,
-        [passwordHash, id],
+      await withTokenVersionColumn(client, () =>
+        client.query(
+          `UPDATE master_admin_users
+              SET password_hash = $1,
+                  token_version = COALESCE(token_version, 0) + 1,
+                  updated_at = current_timestamp
+            WHERE id = $2`,
+          [passwordHash, id],
+        ),
       );
     } finally {
       client.release();
@@ -723,18 +726,20 @@ export class MasterService {
     const passwordHash = await hash(newPasswordPlain);
     const client = await pool.connect();
     try {
-      const { rows } = await client.query(
-        `UPDATE master_admin_users
-            SET password_hash = $1,
-                token_version = COALESCE(token_version, 0) + 1,
-                reset_token = NULL,
-                reset_token_expires_at = NULL,
-                updated_at = current_timestamp
-          WHERE reset_token = $2
-            AND reset_token_expires_at > NOW()
-            AND status = $3
-          RETURNING id`,
-        [passwordHash, token, 'ACTIVE'],
+      const { rows } = await withTokenVersionColumn(client, () =>
+        client.query(
+          `UPDATE master_admin_users
+              SET password_hash = $1,
+                  token_version = COALESCE(token_version, 0) + 1,
+                  reset_token = NULL,
+                  reset_token_expires_at = NULL,
+                  updated_at = current_timestamp
+            WHERE reset_token = $2
+              AND reset_token_expires_at > NOW()
+              AND status = $3
+            RETURNING id`,
+          [passwordHash, token, 'ACTIVE'],
+        ),
       );
 
       if (rows.length === 0) {
